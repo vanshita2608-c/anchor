@@ -18,6 +18,9 @@ class DocumentItem {
   final String? familyId;
   final String ownerId;
 
+  /// Version of the group key that encrypted this item (1 for Personal).
+  final int keyVersion;
+
   bool get hasFile => filePath != null && fileNonce != null;
 
   const DocumentItem({
@@ -33,6 +36,7 @@ class DocumentItem {
     this.fileNonce,
     this.familyId,
     this.ownerId = '',
+    this.keyVersion = 1,
   });
 
   int? get daysUntilExpiry {

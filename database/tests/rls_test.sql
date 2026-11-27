@@ -133,6 +133,32 @@ DO $$ BEGIN
 END $$;
 \echo PASS leaving a group removes access to its rows and files
 
+-- ------------------------------------------------- 009: key rotation flag
+SELECT pg_temp.as_user('owner');
+DO $$ BEGIN
+  ASSERT (SELECT needs_key_rotation FROM families WHERE id = 'f0000000-0000-0000-0000-000000000001'), 'leaving flags the group for key rotation';
+  ASSERT (SELECT min_key_version FROM families WHERE id = 'f0000000-0000-0000-0000-000000000001') = 2, 'the old key version is marked unsafe';
+END $$;
+UPDATE families SET key_version = 2, needs_key_rotation = false WHERE id = 'f0000000-0000-0000-0000-000000000001';
+DO $$ BEGIN ASSERT NOT (SELECT needs_key_rotation FROM families WHERE id = 'f0000000-0000-0000-0000-000000000001'), 'owner clears the flag after rotating'; END $$;
+\echo PASS a member leaving flags the group and raises the minimum safe key version
+
+-- ------------------------------------------------- 009: append-only audit chain
+INSERT INTO audit_logs (user_id, action, seq, occurred_at, prev_hash, entry_hash) VALUES (auth.uid(), 'VAULT_UNLOCKED', 1, 't', 'GENESIS', 'h1');
+DO $$ BEGIN
+  INSERT INTO audit_logs (user_id, action, seq, occurred_at, prev_hash, entry_hash) VALUES (auth.uid(), 'FORK', 1, 't', 'GENESIS', 'h2');
+  RAISE EXCEPTION 'FAIL two entries share one position';
+EXCEPTION WHEN unique_violation THEN NULL; END $$;
+DO $$ BEGIN
+  UPDATE audit_logs SET action = 'NOTHING' WHERE user_id = auth.uid();
+  RAISE EXCEPTION 'FAIL an audit entry was edited';
+EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+DO $$ BEGIN
+  DELETE FROM audit_logs WHERE user_id = auth.uid();
+  RAISE EXCEPTION 'FAIL an audit entry was deleted';
+EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+\echo PASS audit entries are append-only and each position is unique
+
 -- ----------------------------------------------------- personal file isolation
 SELECT pg_temp.as_user('owner');
 INSERT INTO storage.objects (bucket_id, name) VALUES ('vault-documents', '00000000-0000-0000-0000-00000000000a/mydoc');

@@ -100,6 +100,14 @@ Future<FakeSupabaseServer> initSupabaseAs(FakeUser user, {Map<String, String> se
   return server;
 }
 
-/// Switches the signed-in user without any network call.
-Future<void> switchUserTo(FakeUser user) =>
-    Supabase.instance.client.auth.setInitialSession(sessionJsonFor(user));
+/// Switches the signed-in user without any network call. Retries because a
+/// delayed token-refresh event from start-up can briefly restore the first user.
+Future<void> switchUserTo(FakeUser user) async {
+  final auth = Supabase.instance.client.auth;
+  for (var attempt = 0; attempt < 5; attempt++) {
+    await auth.setInitialSession(sessionJsonFor(user));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    if (auth.currentUser?.id == user.id) return;
+  }
+  throw StateError('Could not switch the fake session to ${user.email}');
+}

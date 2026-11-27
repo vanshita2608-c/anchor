@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -8,6 +9,7 @@ import '../services/current_user.dart';
 import '../services/group_service.dart';
 import '../services/profile_service.dart';
 import 'crypto_engine.dart';
+import 'secure_enclave.dart';
 
 /// Thrown when creating a vault for an account that already has one in Supabase.
 class VaultAlreadyExistsException implements Exception {
@@ -36,6 +38,7 @@ class KeyHierarchyManager {
   static const String _keyVekNonce = 'anchor_vek_nonce';
   static const String _keyVekMac = 'anchor_vek_mac';
   static const String _keyRawVek = 'anchor_raw_vek';
+  static const String _keyKdf = 'anchor_kdf_params';
   static const int _keyVersion = 1;
 
   // Older builds stored these without a user scope (and the master password in plaintext).
@@ -103,7 +106,7 @@ class KeyHierarchyManager {
 
   Future<Map<String, String>?> _fetchRemoteVault() async {
     final uid = CurrentUser.id!;
-    final keys = await _db.from('user_keys').select('kdf_salt').eq('user_id', uid).limit(1);
+    final keys = await _db.from('user_keys').select('kdf_salt, kdf_algorithm').eq('user_id', uid).limit(1);
     final wrapped = await _db
         .from('wrapped_vault_keys')
         .select('wrapped_vek, vek_nonce, vek_mac')
@@ -113,6 +116,7 @@ class KeyHierarchyManager {
     if (keys.isEmpty || wrapped.isEmpty || wrapped.first['vek_mac'] == null) return null;
     return {
       'salt': keys.first['kdf_salt'] as String,
+      'kdf': keys.first['kdf_algorithm'] as String? ?? CryptoEngine.legacyKdf,
       'ciphertext': wrapped.first['wrapped_vek'] as String,
       'nonce': wrapped.first['vek_nonce'] as String,
       'mac': wrapped.first['vek_mac'] as String,
@@ -124,8 +128,8 @@ class KeyHierarchyManager {
     await ProfileService.ensureProfile();
     await _db.from('user_keys').upsert({
       'user_id': uid,
-      'kdf_algorithm': 'PBKDF2-SHA256',
-      'kdf_iterations': 100000,
+      'kdf_algorithm': vault['kdf'] ?? CryptoEngine.legacyKdf,
+      'kdf_iterations': (vault['kdf'] ?? '').startsWith('ARGON2ID') ? 3 : 100000,
       'kdf_salt': vault['salt'],
       'key_version': _keyVersion,
     }, onConflict: 'user_id');
@@ -143,6 +147,7 @@ class KeyHierarchyManager {
     await _secureStorage.write(key: _scoped(_keyWrappedVek), value: vault['ciphertext']);
     await _secureStorage.write(key: _scoped(_keyVekNonce), value: vault['nonce']);
     await _secureStorage.write(key: _scoped(_keyVekMac), value: vault['mac']);
+    await _secureStorage.write(key: _scoped(_keyKdf), value: vault['kdf'] ?? CryptoEngine.legacyKdf);
   }
 
   /// Vaults created before cloud sync existed only on the device; upload them once.
@@ -154,31 +159,67 @@ class KeyHierarchyManager {
     }
   }
 
-  /// Caches the unwrapped VEK in the device keychain so biometrics can unlock the vault
+  static const String _keySeVek = 'anchor_se_vek';
+  String get _seTag => 'anchor.vek.${CurrentUser.id}';
+
+  /// Keeps a copy of the vault key for Face ID unlock. On iPhones it's
+  /// encrypted to a Secure Enclave key that only a live Face ID match can use;
+  /// elsewhere (simulator, Android) it's stored in the Keychain/Keystore.
   Future<void> _saveVekForBiometrics() async {
     if (_unwrappedVek == null) return;
-    final vekBytes = await _unwrappedVek!.extractBytes();
+    final vekBytes = Uint8List.fromList(await _unwrappedVek!.extractBytes());
+    if (await SecureEnclave.isAvailable()) {
+      try {
+        final sealed = await SecureEnclave.wrap(_seTag, vekBytes);
+        await _secureStorage.write(key: _scoped(_keySeVek), value: base64Url.encode(sealed));
+        await _secureStorage.delete(key: _scoped(_keyRawVek)); // no plain copy left behind
+        return;
+      } catch (e) {
+        debugPrint('Secure Enclave wrap notice: $e');
+      }
+    }
     await _secureStorage.write(key: _scoped(_keyRawVek), value: base64Url.encode(vekBytes));
   }
 
-  /// Unlocks the vault using the VEK cached after the last successful password unlock
-  Future<bool> unlockWithSavedBiometrics() async {
+  /// Whether Face ID unlock is protected by the Secure Enclave on this device.
+  Future<bool> hasHardwareBoundBiometricKey() async {
+    if (CurrentUser.id == null) return false;
+    return await _secureStorage.read(key: _scoped(_keySeVek)) != null;
+  }
+
+  /// Unlocks with the copy kept for Face ID. With a Secure Enclave key this
+  /// shows the Face ID prompt itself; otherwise the caller must have checked
+  /// biometrics first.
+  Future<bool> unlockWithSavedBiometrics({String reason = 'Unlock your Anchor vault'}) async {
     try {
+      final sealed = await _secureStorage.read(key: _scoped(_keySeVek));
+      if (sealed != null) {
+        final vek = await SecureEnclave.unwrap(_seTag, base64Url.decode(sealed), reason: reason);
+        _holdVek(SecretKey(vek));
+        return true;
+      }
       final rawVekBase64 = await _secureStorage.read(key: _scoped(_keyRawVek));
       if (rawVekBase64 == null || rawVekBase64.isEmpty) return false;
       _holdVek(SecretKey(base64Url.decode(rawVekBase64)));
       return true;
-    } catch (_) {
+    } catch (e) {
+      debugPrint('Biometric unlock notice: $e');
       return false;
     }
   }
 
   static Future<Map<String, String>> _wrapVekWithPassword(SecretKey vek, String masterPassword) async {
     final salt = CryptoEngine.generateSalt();
-    final kek = await CryptoEngine.deriveKeyFromPassword(masterPassword, salt);
+    final kek = await CryptoEngine.deriveMasterKey(masterPassword, salt, CryptoEngine.currentKdf);
     final vekString = base64Url.encode(await vek.extractBytes());
     final box = await CryptoEngine.encryptString(plaintext: vekString, secretKey: kek);
-    return {'salt': salt, 'ciphertext': box['ciphertext']!, 'nonce': box['nonce']!, 'mac': box['mac']!};
+    return {
+      'salt': salt,
+      'kdf': CryptoEngine.currentKdf,
+      'ciphertext': box['ciphertext']!,
+      'nonce': box['nonce']!,
+      'mac': box['mac']!,
+    };
   }
 
   /// Initializes a new master password vault key hierarchy and saves it to Supabase.
@@ -300,7 +341,8 @@ class KeyHierarchyManager {
   Future<bool> _passwordOpensVault(String password) async {
     try {
       final salt = await _secureStorage.read(key: _scoped(_keySalt));
-      final kek = await CryptoEngine.deriveKeyFromPassword(password, salt!);
+      final kdf = await _secureStorage.read(key: _scoped(_keyKdf));
+      final kek = await CryptoEngine.deriveMasterKey(password, salt!, kdf);
       await CryptoEngine.decryptString(
         ciphertextBase64: (await _secureStorage.read(key: _scoped(_keyWrappedVek)))!,
         nonceBase64: (await _secureStorage.read(key: _scoped(_keyVekNonce)))!,
@@ -321,11 +363,27 @@ class KeyHierarchyManager {
     await _saveVekForBiometrics();
   }
 
+  /// Re-wraps a PBKDF2 vault with Argon2id. Best-effort: if offline, the next
+  /// unlock tries again; the old wrapping keeps working meanwhile.
+  Future<void> _upgradeKdf(SecretKey vek, String masterPassword) async {
+    try {
+      await _rewrapWithPassword(vek, masterPassword);
+      debugPrint('Vault key derivation upgraded to ${CryptoEngine.currentKdf}');
+    } catch (e) {
+      debugPrint('KDF upgrade notice: $e');
+    }
+  }
+
+  /// The key-derivation settings protecting this user's vault on this device.
+  Future<String> currentKdfParams() async =>
+      await _secureStorage.read(key: _scoped(_keyKdf)) ?? CryptoEngine.legacyKdf;
+
   /// Removes every vault key for the signed-in user from this device.
   Future<void> wipeLocalKeys() async {
-    for (final key in [_keySalt, _keyWrappedVek, _keyVekNonce, _keyVekMac, _keyRawVek]) {
+    for (final key in [_keySalt, _keyWrappedVek, _keyVekNonce, _keyVekMac, _keyRawVek, _keyKdf, _keySeVek]) {
       await _secureStorage.delete(key: _scoped(key));
     }
+    await SecureEnclave.delete(_seTag);
     lockVault();
   }
 
@@ -341,7 +399,8 @@ class KeyHierarchyManager {
         return false;
       }
 
-      final kek = await CryptoEngine.deriveKeyFromPassword(masterPassword, salt);
+      final kdf = await _secureStorage.read(key: _scoped(_keyKdf));
+      final kek = await CryptoEngine.deriveMasterKey(masterPassword, salt, kdf);
       final vekBase64 = await CryptoEngine.decryptString(
         ciphertextBase64: wrappedVek,
         nonceBase64: nonce,
@@ -352,7 +411,8 @@ class KeyHierarchyManager {
       final vekBytes = base64Url.decode(vekBase64);
       _holdVek(SecretKey(vekBytes));
       await _saveVekForBiometrics();
-      await _uploadIfMissing({'salt': salt, 'ciphertext': wrappedVek, 'nonce': nonce, 'mac': mac});
+      await _uploadIfMissing({'salt': salt, 'kdf': kdf ?? CryptoEngine.legacyKdf, 'ciphertext': wrappedVek, 'nonce': nonce, 'mac': mac});
+      if (!CryptoEngine.isCurrentKdf(kdf)) await _upgradeKdf(SecretKey(vekBytes), masterPassword);
       return true;
     } catch (_) {
       return false;

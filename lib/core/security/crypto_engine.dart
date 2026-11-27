@@ -4,7 +4,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';  
 
 /// Anchor Zero-Knowledge Cryptography Engine
-/// Implements AES-256-GCM encryption/decryption, PBKDF2 key derivation,
+/// Implements AES-256-GCM encryption/decryption, Argon2id (and legacy PBKDF2) key derivation,
 /// and cryptographically secure random nonces.
 class CryptoEngine {
   CryptoEngine._();
@@ -29,7 +29,35 @@ class CryptoEngine {
     return List<int>.generate(12, (i) => random.nextInt(256));
   }
 
-  /// Derives Key Encryption Key (KEK) from Master Password + Salt
+  /// Key-derivation settings for new and upgraded vaults: Argon2id with
+  /// RFC 9106's second recommended parameters (64 MiB, 3 passes, 4 lanes).
+  /// Memory-hard, so GPU and ASIC guessing is far more expensive than PBKDF2.
+  static const String currentKdf = 'ARGON2ID:m=65536,t=3,p=4';
+
+  /// What vaults created before Argon2id used.
+  static const String legacyKdf = 'PBKDF2-SHA256';
+
+  static bool isCurrentKdf(String? params) => params == currentKdf;
+
+  /// Derives the key-encryption key from the master password using the
+  /// algorithm described by [params] (as stored in user_keys.kdf_algorithm).
+  static Future<SecretKey> deriveMasterKey(String masterPassword, String saltBase64, String? params) async {
+    final spec = params ?? legacyKdf;
+    if (!spec.startsWith('ARGON2ID:')) return deriveKeyFromPassword(masterPassword, saltBase64);
+    final values = {
+      for (final part in spec.substring('ARGON2ID:'.length).split(','))
+        part.split('=').first: int.parse(part.split('=').last),
+    };
+    final argon = Argon2id(
+      memory: values['m']!,
+      iterations: values['t']!,
+      parallelism: values['p']!,
+      hashLength: 32,
+    );
+    return argon.deriveKeyFromPassword(password: masterPassword, nonce: base64Url.decode(saltBase64));
+  }
+
+  /// Legacy PBKDF2-HMAC-SHA256 (100,000 iterations) derivation.
   static Future<SecretKey> deriveKeyFromPassword(String masterPassword, String saltBase64) async {
     final saltBytes = base64Url.decode(saltBase64);
     final secretKey = await _pbkdf2.deriveKeyFromPassword(

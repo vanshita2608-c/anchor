@@ -2,12 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/security/biometric_service.dart';
 import '../../core/security/key_hierarchy_manager.dart';
+import '../../core/security/shamir.dart';
 import '../../core/services/current_user.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/services/google_auth_service.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import '../../shared/widgets/anchor_logo_header.dart';
+import '../medical_id/medical_id_screen.dart';
 import '../../shared/widgets/anchor_nav_shell.dart';
 import '../../shared/widgets/recovery_key_dialog.dart';
 import '../onboarding/welcome_screen.dart';
@@ -83,12 +85,16 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
     final available = await BiometricService().isBiometricsAvailable();
     if (!available) return;
 
-    final authenticated = await BiometricService().authenticate(
-      localizedReason: 'Unlock Anchor Vault using biometrics',
-    );
+    // With a Secure Enclave key, the hardware itself shows Face ID while
+    // decrypting; asking first as well would prompt twice.
+    final hardware = await KeyHierarchyManager().hasHardwareBoundBiometricKey();
+    final authenticated = hardware ||
+        await BiometricService().authenticate(
+          localizedReason: 'Unlock Anchor Vault using biometrics',
+        );
 
     if (authenticated) {
-      final success = await KeyHierarchyManager().unlockWithSavedBiometrics();
+      final success = await KeyHierarchyManager().unlockWithSavedBiometrics(reason: 'Unlock your Anchor vault');
       if (success) VaultRepository().logEvent('VAULT_UNLOCKED_BIOMETRIC');
       if (success && mounted) {
         Navigator.of(context).pushReplacement(
@@ -188,8 +194,10 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
     final keyCtrl = TextEditingController();
     final pwdCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
+    final sharesCtrl = TextEditingController();
     String? error;
     bool working = false;
+    bool useShares = false;
 
     final recovered = await showModalBottomSheet<bool>(
       context: context,
@@ -200,7 +208,15 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
         builder: (ctx, setSheet) {
           Future<void> submit() async {
             final pwd = pwdCtrl.text;
-            if (keyCtrl.text.trim().isEmpty) {
+            var recoveryKey = keyCtrl.text;
+            if (useShares) {
+              try {
+                recoveryKey = Shamir.bytesToRecoveryKey(Shamir.combine(Shamir.decodeAll(sharesCtrl.text)));
+              } on ShareException catch (e) {
+                setSheet(() => error = e.message);
+                return;
+              }
+            } else if (keyCtrl.text.trim().isEmpty) {
               setSheet(() => error = 'Enter your recovery key.');
               return;
             }
@@ -217,14 +233,16 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
               error = null;
             });
             try {
-              final ok = await KeyHierarchyManager().recoverWithKey(keyCtrl.text, pwd);
+              final ok = await KeyHierarchyManager().recoverWithKey(recoveryKey, pwd);
               if (ok) {
                 if (ctx.mounted) Navigator.pop(ctx, true);
                 return;
               }
               setSheet(() {
                 working = false;
-                error = "That recovery key doesn't match this account.";
+                error = useShares
+                    ? "Those shares rebuild a key that doesn't match this account (maybe an older split)."
+                    : "That recovery key doesn't match this account.";
               });
             } catch (e) {
               debugPrint('Recovery notice: $e');
@@ -249,14 +267,42 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
                     style: AnchorTypography.bodySmall,
                   ),
                   const SizedBox(height: 16),
-                  TextField(
-                    key: const ValueKey('recovery-key-field'),
-                    controller: keyCtrl,
-                    textCapitalization: TextCapitalization.characters,
-                    autocorrect: false,
-                    style: AnchorTypography.bodyLarge,
-                    decoration: const InputDecoration(labelText: 'Recovery Key', prefixIcon: Icon(Icons.vpn_key_outlined)),
+                  SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: false, label: Text('Recovery key')),
+                      ButtonSegment(value: true, label: Text('Family shares')),
+                    ],
+                    selected: {useShares},
+                    onSelectionChanged: (v) => setSheet(() {
+                      useShares = v.first;
+                      error = null;
+                    }),
                   ),
+                  const SizedBox(height: 12),
+                  if (useShares)
+                    TextField(
+                      key: const ValueKey('recovery-shares-field'),
+                      controller: sharesCtrl,
+                      minLines: 3,
+                      maxLines: 6,
+                      autocorrect: false,
+                      style: AnchorTypography.bodySmall.copyWith(fontFamily: 'Courier'),
+                      decoration: const InputDecoration(
+                        labelText: 'Paste the shares your family sent',
+                        hintText: 'ANCHOR-SHARE-...\nANCHOR-SHARE-...',
+                        alignLabelWithHint: true,
+                      ),
+                    )
+                  else
+                    TextField(
+                      key: const ValueKey('recovery-key-field'),
+                      controller: keyCtrl,
+                      textCapitalization: TextCapitalization.characters,
+                      autocorrect: false,
+                      style: AnchorTypography.bodyLarge,
+                      decoration: const InputDecoration(labelText: 'Recovery Key', prefixIcon: Icon(Icons.vpn_key_outlined)),
+                    ),
                   const SizedBox(height: 12),
                   TextField(
                     controller: pwdCtrl,
@@ -476,6 +522,20 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
                 ),
 
                 const SizedBox(height: 20),
+
+                if (!_isFirstTime)
+                  TextButton.icon(
+                    key: const ValueKey('lock-medical-id'),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MedicalIdScreen(fromLockScreen: true)),
+                    ),
+                    icon: const Icon(Icons.emergency, size: 18, color: Color(0xFFD63B3B)),
+                    label: Text(
+                      'Emergency Medical ID',
+                      style: AnchorTypography.bodyMedium.copyWith(color: const Color(0xFFD63B3B), fontWeight: FontWeight.w600),
+                    ),
+                  ),
 
                 TextButton.icon(
                   onPressed: () async {

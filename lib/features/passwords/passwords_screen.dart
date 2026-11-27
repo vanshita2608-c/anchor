@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import '../../core/security/key_hierarchy_manager.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/password_item.dart';
+import '../../core/services/breach_check_service.dart';
 import '../../core/services/group_service.dart';
+import '../security/security_tools.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
@@ -240,6 +242,10 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                                   saving = true;
                                   formError = null;
                                 });
+                                if (pwdCtrl.text.isNotEmpty && !await _confirmIfBreached(pwdCtrl.text)) {
+                                  setModalState(() => saving = false);
+                                  return;
+                                }
                                 try {
                                   if (existing == null) {
                                     await _repo.addPassword(
@@ -297,6 +303,8 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
 
   void _showPasswordDetails(PasswordItem item) {
     String? revealed;
+    String? breachResult;
+    bool checking = false;
     showModalBottomSheet(
       context: context,
       backgroundColor: AnchorColors.cardCreamElevated,
@@ -361,6 +369,36 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
               ),
               const SizedBox(height: 4),
               Text('Space: ${item.familyId == null ? 'Personal (only you)' : item.accessLevel}', style: AnchorTypography.bodySmall),
+              const SizedBox(height: 4),
+              if (breachResult != null)
+                Text(breachResult!,
+                    key: const ValueKey('breach-result'),
+                    style: AnchorTypography.bodySmall.copyWith(
+                      color: breachResult!.startsWith('Not found') ? AnchorColors.statusMint : AnchorColors.alertCoral,
+                      fontWeight: FontWeight.w600,
+                    ))
+              else
+                TextButton.icon(
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  onPressed: checking
+                      ? null
+                      : () async {
+                          setSheet(() => checking = true);
+                          try {
+                            final summary = await breachSummary(await _repo.revealPassword(item));
+                            setSheet(() => breachResult = summary);
+                          } catch (e) {
+                            setSheet(() {
+                              checking = false;
+                              breachResult = "Couldn't reach the breach database.";
+                            });
+                          }
+                        },
+                  icon: checking
+                      ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.travel_explore, size: 18, color: AnchorColors.ceruleanTeal),
+                  label: Text('Check for breaches', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.ceruleanTeal)),
+                ),
               const SizedBox(height: 16),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
@@ -391,6 +429,33 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
         ),
       ),
     );
+  }
+
+  /// Warns before saving a password known from breaches. Offline: saves anyway.
+  Future<bool> _confirmIfBreached(String password) async {
+    int count;
+    try {
+      count = await BreachCheckService.instance.timesBreached(password);
+    } catch (_) {
+      return true;
+    }
+    if (count == 0 || !mounted) return true;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnchorColors.cardCreamElevated,
+        title: Text('This password has been leaked', style: AnchorTypography.headlineMedium),
+        content: Text(
+          'It appears $count times in known data breaches, so attackers try it first. Use Generate Secure for a new one?',
+          style: AnchorTypography.bodySmall,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Save Anyway', style: AnchorTypography.bodyMedium)),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Change It', style: AnchorTypography.buttonText)),
+        ],
+      ),
+    );
+    return ok == true;
   }
 
   Future<void> _confirmDelete(PasswordItem item) async {

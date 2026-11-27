@@ -21,6 +21,8 @@ class SessionBootstrap {
     // Publishes this user's public key so group admins can grant them access.
     await step('identity', () => KeyHierarchyManager().ensureIdentity());
     await step('groups', () => GroupService().load());
+    // If someone left a group this user manages, replace its key now.
+    await step('key rotation', () => GroupService().rotatePendingKeys());
     await step('legacy encryption', () => VaultRepository().encryptLegacyFields());
     await step('reminders', () async {
       await ExpiryReminderService.instance.reschedule(await VaultRepository().fetchAllExpiryDates());

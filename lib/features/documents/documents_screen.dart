@@ -10,6 +10,7 @@ import '../../core/models/document_item.dart';
 import '../../core/services/current_user.dart';
 import '../../core/services/document_ai_service.dart';
 import '../../core/services/group_service.dart';
+import '../../core/services/on_device_scanner.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
@@ -31,6 +32,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
   String _selectedCategory = 'All';
   bool _isAnalyzing = false;
   bool _isDecrypting = false;
+  bool _scanOnDevice = false;
 
   final List<String> _categories = [
     'All',
@@ -154,12 +156,18 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
       return;
     }
     final file = _PickedFile(bytes, mimeTypeFor(path));
-    setState(() => _isAnalyzing = true);
+    final onDevice = await OnDeviceScanner.instance.isPreferred();
+    setState(() {
+      _isAnalyzing = true;
+      _scanOnDevice = onDevice;
+    });
     try {
-      final result = await DocumentAiService.instance.analyzeDocument(imageBytes: bytes, mimeType: file.mimeType);
+      final result = onDevice
+          ? await OnDeviceScanner.instance.scan(path)
+          : await DocumentAiService.instance.analyzeDocument(imageBytes: bytes, mimeType: file.mimeType);
       if (!mounted) return;
       setState(() => _isAnalyzing = false);
-      _showAiReviewDialog(result, file);
+      _showAiReviewDialog(result, file, onDevice: onDevice);
     } catch (e) {
       debugPrint('Document scan notice: $e');
       if (!mounted) return;
@@ -197,7 +205,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     );
   }
 
-  void _showAiReviewDialog(DocumentAiResult aiResult, _PickedFile file) {
+  void _showAiReviewDialog(DocumentAiResult aiResult, _PickedFile file, {bool onDevice = false}) {
     final titleCtrl = TextEditingController(text: aiResult.title);
     final holderCtrl = TextEditingController(text: aiResult.holderName);
     final numberCtrl = TextEditingController(text: aiResult.documentNumber);
@@ -233,8 +241,9 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('AI OCR Extracted Metadata', style: AnchorTypography.titleMedium.copyWith(fontWeight: FontWeight.bold)),
-                        Text('Powered by Gemini Vision AI', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.ceruleanTeal)),
+                        Text('Scanned Details', style: AnchorTypography.titleMedium.copyWith(fontWeight: FontWeight.bold)),
+                        Text(onDevice ? 'Read on this iPhone (Apple Vision). Nothing uploaded.' : 'Read by Gemini AI (cloud)',
+                            style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.ceruleanTeal)),
                       ],
                     ),
                   ),
@@ -246,7 +255,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      'Anchor AI automatically categorized and extracted metadata from your document image. Verify details below:',
+                      'Check the details below before saving. Scanning can misread small print.',
                       style: AnchorTypography.bodySmall,
                     ),
                     const SizedBox(height: 16),
@@ -1076,7 +1085,8 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                         children: [
                           const Icon(Icons.auto_awesome, color: AnchorColors.statusMint),
                           const SizedBox(width: 8),
-                          Text('Analyzing Document with Gemini AI...', style: AnchorTypography.titleSmall),
+                          Text(_scanOnDevice ? 'Reading document on this iPhone...' : 'Analyzing document with Gemini AI...',
+                              style: AnchorTypography.titleSmall),
                         ],
                       ),
                       const SizedBox(height: 8),

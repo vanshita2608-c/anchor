@@ -2,12 +2,15 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/audit_entry.dart';
 import '../models/document_item.dart';
 import '../models/emergency_contact.dart';
 import '../models/password_item.dart';
+import '../security/audit_chain.dart';
 import '../security/crypto_engine.dart';
+import '../security/key_hierarchy_manager.dart';
 import 'current_user.dart';
 import 'expiry_reminder_service.dart';
 import 'group_service.dart';
@@ -86,18 +89,23 @@ class VaultRepository extends ChangeNotifier {
   // ---------------------------------------------------------------- Documents
 
   static const String _bucket = 'vault-documents';
-  static const String _docColumns = 'id, owner_id, family_id, title, category, created_at, encrypted_file_path, mime_type, '
+  static const String _docColumns = 'id, owner_id, family_id, key_version, title, category, created_at, encrypted_file_path, mime_type, '
       'encryption_nonce, document_metadata(expiry_date, encrypted_metadata_blob)';
 
   /// Documents in the current space (or [spaceId] when given).
   Future<List<DocumentItem>> fetchDocuments({String? spaceId, bool currentSpace = true}) async {
     final space = currentSpace ? _groups.currentSpaceId : spaceId;
-    final key = _groups.keyForSpace(space);
+    _groups.keyForSpace(space); // fails early if this space is still locked for us
     final rows = await _inSpace(_db.from('documents').select(_docColumns), space).order('created_at', ascending: false);
-    return [for (final row in rows) await _documentFromRow(row, key)];
+    return [for (final row in rows) await _documentFromRow(row)];
   }
 
-  Future<DocumentItem> _documentFromRow(Map<String, dynamic> row, SecretKey key) async {
+  /// Each row is decrypted with the key version recorded on it.
+  SecretKey _rowKey(Map<String, dynamic> row) =>
+      _groups.keyForItem(row['family_id'] as String?, row['key_version'] as int? ?? 1);
+
+  Future<DocumentItem> _documentFromRow(Map<String, dynamic> row) async {
+    final key = _rowKey(row);
     final rawMeta = row['document_metadata'];
     final meta = rawMeta is List ? (rawMeta.isEmpty ? null : rawMeta.first) : rawMeta;
     final details = await _openBlob(meta?['encrypted_metadata_blob'] as String?, key);
@@ -115,6 +123,7 @@ class VaultRepository extends ChangeNotifier {
       fileNonce: row['encryption_nonce'] as String?,
       familyId: row['family_id'] as String?,
       ownerId: row['owner_id'] as String? ?? '',
+      keyVersion: row['key_version'] as int? ?? 1,
     );
   }
 
@@ -169,6 +178,7 @@ class VaultRepository extends ChangeNotifier {
         .insert({
           'owner_id': _uid,
           'family_id': space,
+          'key_version': _groups.currentKeyVersion(space),
           'title': await CryptoEngine.sealField(title, key),
           'category': category,
         })
@@ -188,7 +198,7 @@ class VaultRepository extends ChangeNotifier {
 
     var fileSaved = true;
     if (fileBytes != null && fileBytes.isNotEmpty) {
-      fileSaved = await _attachFile(docId, space, key, fileBytes, mimeType ?? 'application/octet-stream');
+      fileSaved = await _attachFile(docId, space, key, fileBytes, mimeType ?? 'application/octet-stream', _groups.currentKeyVersion(space));
     }
 
     await _log('DOCUMENT_ADDED', 'DOCUMENT', docId);
@@ -198,10 +208,13 @@ class VaultRepository extends ChangeNotifier {
 
   /// Personal files live under `<user id>/`, group files under `family/<group id>/`,
   /// matching the storage policies in migrations 007 and 008.
-  String _filePath(String docId, String? space) => space == null ? '$_uid/$docId' : 'family/$space/$docId';
+  /// Files re-encrypted by a key rotation get a new name (`.v2`, ...), so the
+  /// old copy stays readable until the row points at the new one.
+  String _filePath(String docId, String? space, [int version = 1]) =>
+      (space == null ? '$_uid/$docId' : 'family/$space/$docId') + (version > 1 ? '.v$version' : '');
 
-  Future<bool> _attachFile(String docId, String? space, SecretKey key, Uint8List bytes, String mimeType) async {
-    final path = _filePath(docId, space);
+  Future<bool> _attachFile(String docId, String? space, SecretKey key, Uint8List bytes, String mimeType, int version) async {
+    final path = _filePath(docId, space, version);
     try {
       final enc = await CryptoEngine.encryptBytes(bytes, key);
       // The bucket only accepts image/PDF content types, so the ciphertext is
@@ -228,7 +241,7 @@ class VaultRepository extends ChangeNotifier {
   Future<Uint8List> downloadDocumentFile(DocumentItem doc) async {
     if (!doc.hasFile) throw StateError('This document has no stored file.');
     final sealed = await _db.storage.from(_bucket).download(doc.filePath!);
-    final clear = await CryptoEngine.decryptBytes(sealed, doc.fileNonce!, _groups.keyForSpace(doc.familyId));
+    final clear = await CryptoEngine.decryptBytes(sealed, doc.fileNonce!, _groups.keyForItem(doc.familyId, doc.keyVersion));
     await _log('DOCUMENT_OPENED', 'DOCUMENT', doc.id);
     return clear;
   }
@@ -247,16 +260,18 @@ class VaultRepository extends ChangeNotifier {
   }) async {
     final target = move ? moveToSpace : doc.familyId;
     final key = _groups.keyForSpace(target);
+    final version = _groups.currentKeyVersion(target);
     final changes = <String, dynamic>{
       'title': await CryptoEngine.sealField(title, key),
       'category': category,
       'family_id': target,
+      'key_version': version,
     };
 
-    if (target != doc.familyId && doc.hasFile) {
+    if ((target != doc.familyId || doc.keyVersion != version) && doc.hasFile) {
       final clear = await downloadDocumentFile(doc);
       final enc = await CryptoEngine.encryptBytes(clear, key);
-      final newPath = _filePath(doc.id, target);
+      final newPath = _filePath(doc.id, target, version);
       await _db.storage.from(_bucket).uploadBinary(
             newPath,
             enc.sealed,
@@ -300,9 +315,9 @@ class VaultRepository extends ChangeNotifier {
 
   Future<List<PasswordItem>> fetchPasswords({String? spaceId, bool currentSpace = true}) async {
     final space = currentSpace ? _groups.currentSpaceId : spaceId;
-    final key = _groups.keyForSpace(space);
+    _groups.keyForSpace(space); // fails early if this space is still locked for us
     final rows = await _inSpace(
-      _db.from('password_items').select('id, owner_id, family_id, website_title, username, category, access_level, '
+      _db.from('password_items').select('id, owner_id, family_id, key_version, website_title, username, category, access_level, '
           'security_score_rating, encrypted_password, password_nonce, password_mac, created_at'),
       space,
     ).order('created_at', ascending: false);
@@ -311,8 +326,8 @@ class VaultRepository extends ChangeNotifier {
       for (final row in rows)
         PasswordItem(
           id: row['id'] as String,
-          websiteTitle: await _openText(row['website_title'] as String?, key),
-          username: await _openText(row['username'] as String?, key),
+          websiteTitle: await _openText(row['website_title'] as String?, _rowKey(row)),
+          username: await _openText(row['username'] as String?, _rowKey(row)),
           category: row['category'] as String? ?? 'General',
           accessLevel: space == null ? 'Only Me' : _groups.groupById(space)?.name ?? 'Group',
           securityScore: row['security_score_rating'] as int? ?? 0,
@@ -322,6 +337,7 @@ class VaultRepository extends ChangeNotifier {
           createdAt: DateTime.parse(row['created_at'] as String),
           familyId: row['family_id'] as String?,
           ownerId: row['owner_id'] as String? ?? '',
+          keyVersion: row['key_version'] as int? ?? 1,
         ),
     ];
   }
@@ -337,6 +353,7 @@ class VaultRepository extends ChangeNotifier {
     final box = await CryptoEngine.encryptString(plaintext: password, secretKey: key);
     return {
       'family_id': space,
+      'key_version': _groups.currentKeyVersion(space),
       'website_title': await CryptoEngine.sealField(websiteTitle, key),
       'username': await CryptoEngine.sealField(username, key),
       'encrypted_password': box['ciphertext'],
@@ -399,8 +416,76 @@ class VaultRepository extends ChangeNotifier {
       ciphertextBase64: item.encryptedPassword,
       nonceBase64: item.passwordNonce,
       macBase64: item.passwordMac,
-      secretKey: _groups.keyForSpace(item.familyId),
+      secretKey: _groups.keyForItem(item.familyId, item.keyVersion),
     );
+  }
+
+  // ------------------------------------------------------------- Key rotation
+
+  /// Re-encrypts every item of a group still on a key older than [version]
+  /// (see GroupService.rotateGroupKey). Each item is switched over in one
+  /// update, so an interrupted run leaves everything readable and can resume.
+  Future<int> reencryptGroupItems(String groupId, int version) async {
+    final newKey = _groups.keyForItem(groupId, version);
+    var count = 0;
+
+    final docs = await _db.from('documents').select(_docColumns).eq('family_id', groupId);
+    for (final row in docs) {
+      if ((row['key_version'] as int? ?? 1) >= version) continue;
+      final doc = await _documentFromRow(row);
+      final changes = <String, dynamic>{
+        'title': await CryptoEngine.sealField(doc.title, newKey),
+        'key_version': version,
+      };
+      String? oldPath;
+      if (doc.hasFile) {
+        final clear = await downloadDocumentFile(doc);
+        final enc = await CryptoEngine.encryptBytes(clear, newKey);
+        final newPath = _filePath(doc.id, groupId, version);
+        await _db.storage.from(_bucket).uploadBinary(newPath, enc.sealed,
+            fileOptions: FileOptions(contentType: doc.mimeType ?? 'application/octet-stream', upsert: true));
+        changes['encrypted_file_path'] = newPath;
+        changes['encryption_nonce'] = enc.nonce;
+        oldPath = doc.filePath;
+      }
+      await _db.from('document_metadata').update({
+        'encrypted_metadata_blob': await _sealBlob({'holder_name': doc.holderName, 'id_number': doc.idNumber}, newKey),
+      }).eq('document_id', doc.id);
+      await _db.from('documents').update(changes).eq('id', doc.id);
+      if (oldPath != null && oldPath != changes['encrypted_file_path']) {
+        try {
+          await _db.storage.from(_bucket).remove([oldPath]);
+        } catch (e) {
+          debugPrint('Old file cleanup notice: $e');
+        }
+      }
+      count++;
+    }
+
+    final pwds = await _db.from('password_items').select('id, family_id, key_version, website_title, username, category, '
+        'security_score_rating, encrypted_password, password_nonce, password_mac, created_at').eq('family_id', groupId);
+    for (final row in pwds) {
+      if ((row['key_version'] as int? ?? 1) >= version) continue;
+      final oldKey = _rowKey(row);
+      final password = await CryptoEngine.decryptString(
+        ciphertextBase64: row['encrypted_password'] as String,
+        nonceBase64: row['password_nonce'] as String,
+        macBase64: row['password_mac'] as String? ?? '',
+        secretKey: oldKey,
+      );
+      final box = await CryptoEngine.encryptString(plaintext: password, secretKey: newKey);
+      await _db.from('password_items').update({
+        'website_title': await CryptoEngine.sealField(await _openText(row['website_title'] as String?, oldKey), newKey),
+        'username': await CryptoEngine.sealField(await _openText(row['username'] as String?, oldKey), newKey),
+        'encrypted_password': box['ciphertext'],
+        'password_nonce': box['nonce'],
+        'password_mac': box['mac'],
+        'key_version': version,
+      }).eq('id', row['id']);
+      count++;
+    }
+    if (count > 0) await _log('GROUP_KEY_ROTATED', 'FAMILY', groupId);
+    return count;
   }
 
   Future<void> deletePassword(PasswordItem item) async {
@@ -526,19 +611,85 @@ class VaultRepository extends ChangeNotifier {
   /// Records a security event such as a vault unlock.
   Future<void> logEvent(String action) => _log(action, 'VAULT', null);
 
+  static const _storage = FlutterSecureStorage();
+  String get _lastSeqKey => 'anchor_audit_last_seq_$_uid';
+  /// Appends to the user's tamper-evident audit chain (see AuditChain).
+  /// Concurrent writers (two events at once, or two devices) are serialised by
+  /// the database's unique (user_id, seq) index: whoever loses re-reads the
+  /// tail and retries, so no write ever waits on another one to finish.
   Future<void> _log(String action, String targetType, String? targetId) async {
     try {
-      await _db.from('audit_logs').insert({
-        'user_id': _uid,
+      final uid = _uid;
+      final row = <String, dynamic>{
+        'user_id': uid,
         'action': action,
         'target_type': targetType,
         if (targetId != null) 'target_id': targetId,
-      });
+      };
+      final vek = KeyHierarchyManager().activeVek;
+      if (vek == null) {
+        await _db.from('audit_logs').insert(row); // locked: recorded, but outside the chain
+      } else {
+        final chainKey = await AuditChain.chainKey(vek);
+        const attempts = 12;
+        for (var attempt = 0; attempt < attempts; attempt++) {
+          final tail = await _db
+              .from('audit_logs')
+              .select('seq, entry_hash')
+              .eq('user_id', uid)
+              .gt('seq', 0)
+              .order('seq', ascending: false)
+              .limit(1);
+          final seq = tail.isEmpty ? 1 : (tail.first['seq'] as int) + 1;
+          final prev = tail.isEmpty ? AuditChain.genesis : tail.first['entry_hash'] as String;
+          final occurredAt = DateTime.now().toUtc().toIso8601String();
+          try {
+            await _db.from('audit_logs').insert({
+              ...row,
+              'seq': seq,
+              'occurred_at': occurredAt,
+              'prev_hash': prev,
+              'entry_hash': await AuditChain.hash(
+                key: chainKey,
+                seq: seq,
+                occurredAt: occurredAt,
+                action: action,
+                targetType: targetType,
+                targetId: targetId,
+                prevHash: prev,
+              ),
+            });
+            await _storage.write(key: _lastSeqKey, value: '$seq');
+            break;
+          } on PostgrestException catch (e) {
+            if (e.code != '23505' || attempt == attempts - 1) rethrow; // someone else took this seq
+          }
+        }
+      }
     } catch (e) {
       debugPrint('Audit log notice: $e');
     }
     // Every logged change refreshes the screens listening (Home, Vault, Security).
     notifyListeners();
+  }
+
+  /// Recomputes the whole audit chain with this device's key.
+  Future<AuditIntegrity> verifyAuditLog() async {
+    final vek = KeyHierarchyManager().activeVek ?? (throw StateError('Vault is locked.'));
+    final rows = await _db
+        .from('audit_logs')
+        .select('seq, action, target_type, target_id, occurred_at, prev_hash, entry_hash')
+        .eq('user_id', _uid);
+    final lastSeen = int.tryParse(await _storage.read(key: _lastSeqKey) ?? '');
+    final result = await AuditChain.verify(
+      rows.map(ChainedEntry.fromRow).toList(),
+      await AuditChain.chainKey(vek),
+      lastSeenSeq: lastSeen,
+    );
+    if (result.intact && result.verified > (lastSeen ?? 0)) {
+      await _storage.write(key: _lastSeqKey, value: '${result.verified}');
+    }
+    return result;
   }
 
   Future<List<AuditEntry>> fetchRecentActivity({int limit = 5}) async {
@@ -622,6 +773,7 @@ class VaultRepository extends ChangeNotifier {
     await _db.from('recovery_metadata').delete().eq('user_id', uid);
     await _db.from('wrapped_vault_keys').delete().eq('user_id', uid);
     await _db.from('user_keys').delete().eq('user_id', uid);
+    await _storage.delete(key: _lastSeqKey);
 
     try {
       await _db.rpc('delete_my_account');

@@ -9,6 +9,7 @@ import '../security/crypto_engine.dart';
 import '../security/key_hierarchy_manager.dart';
 import 'current_user.dart';
 import 'profile_service.dart';
+import 'vault_repository.dart';
 
 /// Thrown when a group's items can't be read yet because no one has granted
 /// this device the group key.
@@ -49,6 +50,15 @@ class VaultGroup {
   final bool hasKey;
   final List<GroupMember> members;
 
+  /// Version of the group key that new items are encrypted with.
+  final int keyVersion;
+
+  /// Someone left or was removed; the group key should be replaced.
+  final bool needsRotation;
+
+  /// Lowest key version that nobody who left could know.
+  final int minKeyVersion;
+
   const VaultGroup({
     required this.id,
     required this.name,
@@ -56,6 +66,9 @@ class VaultGroup {
     required this.myRole,
     required this.hasKey,
     required this.members,
+    this.keyVersion = 1,
+    this.needsRotation = false,
+    this.minKeyVersion = 1,
   });
 
   bool get isOwner => ownerId == CurrentUser.id;
@@ -91,7 +104,9 @@ class GroupService extends ChangeNotifier {
 
   List<VaultGroup> _groups = [];
   List<GroupInvite> _invites = [];
-  final Map<String, SecretKey> _groupKeys = {};
+  /// Group id -> key version -> key. Several versions are held while a
+  /// rotation is in progress, so items not yet re-encrypted stay readable.
+  final Map<String, Map<int, SecretKey>> _groupKeys = {};
   String? _currentSpaceId;
   String? _loadedFor;
   bool _loaded = false;
@@ -129,16 +144,23 @@ class GroupService extends ChangeNotifier {
 
   /// The key that encrypts items in [spaceId]: the vault key for Personal,
   /// otherwise that group's key.
-  SecretKey keyForSpace(String? spaceId) {
+  SecretKey keyForSpace(String? spaceId) => keyForItem(spaceId, currentKeyVersion(spaceId));
+
+  /// The key that encrypted an item saved with [version] of its space's key.
+  SecretKey keyForItem(String? spaceId, int? version) {
     if (spaceId == null) {
       return KeyHierarchyManager().activeVek ?? (throw StateError('Vault is locked. Unlock it with your master password.'));
     }
-    final key = _groupKeys[spaceId];
+    final key = _groupKeys[spaceId]?[version ?? 1];
     if (key == null) throw GroupKeyUnavailableException(groupById(spaceId)?.name ?? 'this group');
     return key;
   }
 
-  bool hasKeyFor(String? spaceId) => spaceId == null || _groupKeys.containsKey(spaceId);
+  /// The key version new items in [spaceId] are saved with (always 1 for Personal).
+  int currentKeyVersion(String? spaceId) => spaceId == null ? 1 : (groupById(spaceId)?.keyVersion ?? 1);
+
+  bool hasKeyFor(String? spaceId) =>
+      spaceId == null || (_groupKeys[spaceId]?.containsKey(currentKeyVersion(spaceId)) ?? false);
 
   /// Called when the vault locks: group keys leave memory with the vault key.
   /// They're unwrapped again by [load] after the next unlock.
@@ -185,7 +207,11 @@ class GroupService extends ChangeNotifier {
 
     final groups = <VaultGroup>[];
     if (memberOf.isNotEmpty) {
-      final families = await _db.from('families').select('id, name, owner_id').inFilter('id', memberOf.keys.toList()).order('created_at');
+      final families = await _db
+          .from('families')
+          .select('id, name, owner_id, key_version, needs_key_rotation, min_key_version')
+          .inFilter('id', memberOf.keys.toList())
+          .order('created_at');
       for (final f in families) {
         groups.add(await _loadGroup(f, roleLabel(memberOf[f['id']]!)));
       }
@@ -216,34 +242,40 @@ class GroupService extends ChangeNotifier {
   Future<VaultGroup> _loadGroup(Map<String, dynamic> family, String myRole) async {
     final id = family['id'] as String;
     final ownerId = family['owner_id'] as String;
+    final keyVersion = family['key_version'] as int? ?? 1;
     final memberRows = await _db.from('family_members').select('user_id, role, display_name, email').eq('family_id', id).order('joined_at');
-    final shareRows = await _db.from('family_key_shares').select('user_id, wrapped_group_key, sender_public_key').eq('family_id', id);
+    final shareRows = await _db.from('family_key_shares').select('user_id, key_version, wrapped_group_key, sender_public_key').eq('family_id', id);
     final inviteRows = await _db
         .from('family_invitations')
         .select('id, invitee_name, invitee_email, relation, role, status')
         .eq('family_id', id)
         .eq('status', 'PENDING');
 
-    final withKey = {for (final s in shareRows) s['user_id'] as String};
-    Map<String, dynamic>? myShare;
-    for (final s in shareRows) {
-      if (s['user_id'] == _uid) myShare = s;
-    }
-
-    if (myShare != null && !_groupKeys.containsKey(id)) {
+    // A member "has access" once they hold the current key version.
+    final withKey = {
+      for (final s in shareRows)
+        if ((s['key_version'] as int? ?? 1) == keyVersion) s['user_id'] as String,
+    };
+    final myShares = shareRows.where((s) => s['user_id'] == _uid).toList();
+    final keys = _groupKeys.putIfAbsent(id, () => {});
+    for (final share in myShares) {
+      final version = share['key_version'] as int? ?? 1;
+      if (keys.containsKey(version)) continue;
       try {
-        _groupKeys[id] = await CryptoEngine.unwrapKeyFrom(
-          wrapped: myShare['wrapped_group_key'] as String,
+        keys[version] = await CryptoEngine.unwrapKeyFrom(
+          wrapped: share['wrapped_group_key'] as String,
           recipient: await KeyHierarchyManager().ensureIdentity(),
-          senderPublicKey: base64Url.decode(myShare['sender_public_key'] as String),
-          context: id,
+          senderPublicKey: base64Url.decode(share['sender_public_key'] as String),
+          // Version 1 keys were bound to the bare group id.
+          context: _keyContext(id, version),
         );
       } catch (e) {
         debugPrint('Group key unwrap notice: $e');
       }
-    } else if (myShare == null && shareRows.isEmpty && ownerId == _uid) {
+    }
+    if (myShares.isEmpty && shareRows.isEmpty && ownerId == _uid) {
       // A brand-new (or pre-sharing) group: the owner creates its key.
-      await _createGroupKey(id);
+      await _createGroupKey(id, keyVersion);
       withKey.add(_uid);
     }
 
@@ -275,17 +307,23 @@ class GroupService extends ChangeNotifier {
       name: family['name'] as String,
       ownerId: ownerId,
       myRole: myRole,
-      hasKey: _groupKeys.containsKey(id),
+      hasKey: _groupKeys[id]?.containsKey(keyVersion) ?? false,
       members: members,
+      keyVersion: keyVersion,
+      needsRotation: family['needs_key_rotation'] as bool? ?? false,
+      minKeyVersion: family['min_key_version'] as int? ?? 1,
     );
   }
 
   static bool _canManage(String role) => role == 'Owner' || role == 'Admin';
 
-  Future<void> _createGroupKey(String groupId) async {
+  /// The HKDF context a wrapped key is bound to: its group, and its version.
+  static String _keyContext(String groupId, int version) => version == 1 ? groupId : '$groupId:v$version';
+
+  Future<void> _createGroupKey(String groupId, [int version = 1]) async {
     final key = await AesGcm.with256bits().newSecretKey();
-    await _shareKey(groupId, key, _uid, KeyHierarchyManager().identityPublicKey ?? await _ensuredPublicKey());
-    _groupKeys[groupId] = key;
+    await _shareKey(groupId, key, _uid, KeyHierarchyManager().identityPublicKey ?? await _ensuredPublicKey(), version);
+    _groupKeys.putIfAbsent(groupId, () => {})[version] = key;
   }
 
   Future<List<int>> _ensuredPublicKey() async {
@@ -293,16 +331,17 @@ class GroupService extends ChangeNotifier {
     return KeyHierarchyManager().identityPublicKey!;
   }
 
-  Future<void> _shareKey(String groupId, SecretKey key, String userId, List<int> recipientPublicKey) async {
+  Future<void> _shareKey(String groupId, SecretKey key, String userId, List<int> recipientPublicKey, [int version = 1]) async {
     final sender = await KeyHierarchyManager().ensureIdentity();
     await _db.from('family_key_shares').insert({
       'family_id': groupId,
       'user_id': userId,
+      'key_version': version,
       'wrapped_group_key': await CryptoEngine.wrapKeyFor(
         key: key,
         sender: sender,
         recipientPublicKey: recipientPublicKey,
-        context: groupId,
+        context: _keyContext(groupId, version),
       ),
       'sender_public_key': base64Url.encode(KeyHierarchyManager().identityPublicKey!),
       'created_by': _uid,
@@ -393,11 +432,78 @@ class GroupService extends ChangeNotifier {
 
   /// Wraps the group key for [member] so their device can decrypt the group's items.
   Future<void> grantAccess(VaultGroup group, GroupMember member) async {
-    final key = _groupKeys[group.id] ?? (throw GroupKeyUnavailableException(group.name));
+    final keys = _groupKeys[group.id];
+    if (keys == null || keys.isEmpty) throw GroupKeyUnavailableException(group.name);
     final publicKey = await _publicKeyOf(member.userId!);
     if (publicKey == null) throw StateError('${member.name} needs to open Anchor once before you can grant access.');
-    await _shareKey(group.id, key, member.userId!, publicKey);
+    // Every version held, so items not yet re-encrypted by a rotation stay readable.
+    for (final entry in keys.entries) {
+      await _shareKey(group.id, entry.value, member.userId!, publicKey, entry.key);
+    }
     await load();
+  }
+
+  // ------------------------------------------------------------- Key rotation
+
+  /// Replaces the group key after someone left or was removed, so that a key
+  /// they may have kept can't open anything saved from now on, nor any item
+  /// re-encrypted here. Resumable: every step can be repeated safely.
+  ///
+  ///  1. Create key v(n+1) and share it with everyone who currently has access.
+  ///  2. Make v(n+1) the group's current version (new items use it).
+  ///  3. Re-encrypt every item still on an older version.
+  ///  4. Clear the flag and delete the old key shares.
+  Future<int> rotateGroupKey(VaultGroup group) async {
+    if (!group.canManage) throw StateError('Only owners and admins can rotate the group key.');
+    final held = _groupKeys[group.id] ?? {};
+    // A key at or above this version was never seen by anyone who has left.
+    final minSafe = max(group.minKeyVersion, group.needsRotation ? 1 : group.keyVersion + 1);
+
+    final shares = await _db.from('family_key_shares').select('user_id, key_version').eq('family_id', group.id);
+    final latestShared = shares.fold<int>(0, (m, s) => max(m, s['key_version'] as int? ?? 1));
+    final int version;
+    if (latestShared >= minSafe && held.containsKey(latestShared)) {
+      // Resume: a safe key was already created and shared by an earlier attempt.
+      version = latestShared;
+    } else {
+      version = max(latestShared + 1, minSafe);
+      final newKey = await AesGcm.with256bits().newSecretKey();
+      final keepers = {
+        _uid,
+        for (final s in shares)
+          if ((s['key_version'] as int? ?? 1) == group.keyVersion) s['user_id'] as String,
+      };
+      final current = await _db.from('family_members').select('user_id').eq('family_id', group.id);
+      final stillMembers = {for (final m in current) m['user_id'] as String};
+      for (final userId in keepers.where(stillMembers.contains)) {
+        final publicKey = userId == _uid ? await _ensuredPublicKey() : await _publicKeyOf(userId);
+        if (publicKey != null) await _shareKey(group.id, newKey, userId, publicKey, version);
+      }
+      held[version] = newKey;
+      _groupKeys[group.id] = held;
+    }
+    await _db.from('families').update({'key_version': version}).eq('id', group.id);
+    await load();
+
+    final reencrypted = await VaultRepository().reencryptGroupItems(group.id, version);
+
+    await _db.from('families').update({'needs_key_rotation': false}).eq('id', group.id);
+    await _db.from('family_key_shares').delete().eq('family_id', group.id).lt('key_version', version);
+    _groupKeys[group.id]?.removeWhere((v, _) => v < version);
+    await load();
+    debugPrint('Rotated ${group.name} to key v$version; re-encrypted $reencrypted items');
+    return reencrypted;
+  }
+
+  /// Rotates every group this user manages that is flagged for rotation.
+  Future<void> rotatePendingKeys() async {
+    for (final g in _groups.where((g) => g.needsRotation && g.canManage && g.hasKey)) {
+      try {
+        await rotateGroupKey(g);
+      } catch (e) {
+        debugPrint('Key rotation notice for ${g.name}: $e');
+      }
+    }
   }
 
   /// Removes a member (or the user themself, to leave) and their copy of the group key.
@@ -408,8 +514,13 @@ class GroupService extends ChangeNotifier {
     if (member.userId == _uid) {
       _groupKeys.remove(group.id);
       if (_currentSpaceId == group.id) _currentSpaceId = null;
+      await load();
+      return;
     }
+    // An admin removed someone: replace the key right away.
     await load();
+    final updated = groupById(group.id);
+    if (updated != null) await rotateGroupKey(updated);
   }
 
   Future<void> leaveGroup(VaultGroup group) async {

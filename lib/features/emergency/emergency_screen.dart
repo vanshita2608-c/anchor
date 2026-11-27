@@ -7,6 +7,7 @@ import '../../core/models/emergency_contact.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
+import '../medical_id/medical_id_screen.dart';
 
 class EmergencyScreen extends StatefulWidget {
   const EmergencyScreen({Key? key}) : super(key: key);
@@ -235,6 +236,24 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                     ),
                   ),
                 ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            Material(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              child: ListTile(
+                key: const ValueKey('open-medical-id'),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: Color(0xFFD63B3B), width: 1.5),
+                ),
+                leading: const Icon(Icons.medical_information_outlined, color: Color(0xFFD63B3B), size: 30),
+                title: Text('Medical ID', style: AnchorTypography.titleSmall),
+                subtitle: Text('Blood group, allergies, medications. Opens from the lock screen and as a QR code.',
+                    style: AnchorTypography.bodySmall),
+                trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
+                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MedicalIdScreen())),
               ),
             ),
             const SizedBox(height: 24),

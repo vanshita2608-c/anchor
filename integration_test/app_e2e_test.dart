@@ -9,13 +9,20 @@
 // account, email or data is created. Screenshots go to build/e2e_screenshots.
 import 'dart:convert';
 import 'dart:math';
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:anchor/core/security/key_hierarchy_manager.dart';
+import 'package:anchor/core/services/breach_check_service.dart';
 import 'package:anchor/core/services/vault_repository.dart';
+import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:anchor/main.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -83,6 +90,19 @@ void main() {
   Future<void> shot(WidgetTester tester, String name) async {
     await tester.pump(const Duration(milliseconds: 400));
     await binding.takeScreenshot(name);
+    // Also render Flutter's own frame to Documents/e2e_shots, as the platform
+    // screenshot can come back blank on some simulators.
+    try {
+      final view = tester.binding.renderViews.first;
+      final layer = view.debugLayer! as OffsetLayer;
+      // The root layer is already in physical pixels.
+      final image = await layer.toImage(Offset.zero & (view.size * view.flutterView.devicePixelRatio));
+      final png = await image.toByteData(format: ui.ImageByteFormat.png);
+      final dir = Directory('${(await getApplicationDocumentsDirectory()).path}/e2e_shots')..createSync(recursive: true);
+      File('${dir.path}/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
+    } catch (e) {
+      debugPrint('E2E frame capture notice: $e');
+    }
   }
 
   /// Pumps frames until [finder] matches (the app has spinners, so pumpAndSettle never settles).
@@ -155,6 +175,15 @@ void main() {
   }
 
   setUpAll(() async {
+    // Breach checks answered locally, so the test never touches the network:
+    // "1234" is reported as leaked, everything else as clean.
+    final leaked = sha1.convert(utf8.encode('1234')).toString().toUpperCase();
+    BreachCheckService.instance = BreachCheckService(
+      client: MockClient((request) async => http.Response(
+            request.url.path.endsWith(leaked.substring(0, 5)) ? '${leaked.substring(5)}:2345678' : '',
+            200,
+          )),
+    );
     dotenv.loadFromString(envString: 'SUPABASE_URL=https://e2e-fake.supabase.co\nSUPABASE_ANON_KEY=fake-anon-key\nGEMINI_API_KEY=');
     server = FakeSupabaseServer()
       ..sessionForSignIn = (mail, metadata) {
@@ -260,7 +289,7 @@ void main() {
     // ------------------------------------------------------------- Passwords
     await tapText(tester, 'Password');
     await waitFor(tester, find.text('Password Vault'));
-    Future<void> addPassword(String service, String user, String? password, String category) async {
+    Future<void> addPassword(String service, String user, String? password, String category, {bool leaked = false}) async {
       await tapText(tester, 'Add Password', last: true);
       await waitFor(tester, find.text('Save Password to Vault'));
       await enter(tester, 'Service Name (e.g. Netflix, Wi-Fi)', service);
@@ -276,11 +305,16 @@ void main() {
       await settle(tester);
       if (service == 'Home Wi-Fi') await shot(tester, '11_add_password_form');
       await tapText(tester, 'Save Password to Vault');
+      if (leaked) {
+        await waitFor(tester, find.text('This password has been leaked'));
+        await shot(tester, '11b_leaked_password_warning');
+        await tapText(tester, 'Save Anyway');
+      }
       await waitFor(tester, find.text(service));
     }
 
     await addPassword('Home Wi-Fi', 'MehtaHome_5G', null, 'Wi-Fi');
-    await addPassword('Netflix', 'riya@example.com', '1234', 'OTT & Entertainment');
+    await addPassword('Netflix', 'riya@example.com', '1234', 'OTT & Entertainment', leaked: true);
     expect(find.text('Weak'), findsOneWidget);
     expect(find.text('Strong'), findsOneWidget);
     await shot(tester, '12_password_list');
@@ -378,6 +412,20 @@ void main() {
     await tapWidget(tester, find.byTooltip('Remove'));
     await tapText(tester, 'Remove', last: true);
     await waitGone(tester, find.text('Dr. Kavita Rao'));
+
+    // Medical ID
+    await tapWidget(tester, find.byKey(const ValueKey('open-medical-id')));
+    await tapText(tester, 'Create Medical ID');
+    await waitFor(tester, find.text('Edit Medical ID'));
+    await tapWidget(tester, find.descendant(of: find.byKey(const ValueKey('medical-blood-field')), matching: find.text('Not set')));
+    await tapWidget(tester, find.text('O+').last);
+    await enter(tester, 'Allergies', 'Penicillin');
+    await enter(tester, 'Medications', 'Salbutamol inhaler');
+    await tapText(tester, 'Save Medical ID');
+    await waitFor(tester, find.byKey(const ValueKey('medical-blood-group')));
+    expect(find.byKey(const ValueKey('medical-id-qr')), findsOneWidget);
+    await shot(tester, '21b_medical_id');
+    await back(tester);
     await back(tester);
 
     // ------------------------------------------------------------- Tabs
@@ -397,6 +445,22 @@ void main() {
     await tapNav(tester, 'Security');
     await waitFor(tester, find.text('Password Saved'));
     await shot(tester, '24_security_tab');
+
+    await tapWidget(tester, find.byKey(const ValueKey('verify-audit')));
+    await waitFor(tester, find.text('Audit Log Intact'));
+    await shot(tester, '24b_audit_verified');
+    await tapText(tester, 'Done');
+
+    await tapWidget(tester, find.byKey(const ValueKey('split-recovery')));
+    await tapText(tester, 'Create Shares');
+    await waitFor(tester, find.text('Family Recovery Shares'));
+    final shares = [
+      for (var i = 0; i < 3; i++) tester.widget<SelectableText>(find.byKey(ValueKey('share-$i'), skipOffstage: false)).data!,
+    ];
+    expect(shares.every((s) => s.startsWith('ANCHOR-SHARE-')), isTrue);
+    await shot(tester, '24c_family_shares');
+    await tester.scrollUntilVisible(find.text("I've Handed Them Out"), 300, scrollable: find.byType(Scrollable).last);
+    await tapText(tester, "I've Handed Them Out");
 
     await tapText(tester, 'Change Master Password');
     await enter(tester, 'Current Master Password', 'wrong-one');
@@ -423,6 +487,13 @@ void main() {
     expect(KeyHierarchyManager().isVaultUnlocked, isFalse, reason: 'vault key wiped from memory');
     await settle(tester, 1500);
     await shot(tester, '25_auto_locked');
+    // The Medical ID opens from the lock screen without the master password.
+    await tapWidget(tester, find.byKey(const ValueKey('lock-medical-id')));
+    await waitFor(tester, find.byKey(const ValueKey('medical-blood-group')));
+    expect(find.text('Penicillin'), findsOneWidget);
+    expect(KeyHierarchyManager().isVaultUnlocked, isFalse);
+    await shot(tester, '25b_lock_screen_medical_id');
+    await back(tester);
     await enter(tester, 'Master Password', masterPassword);
     await tapText(tester, 'Unlock Vault');
     await waitFor(tester, find.text('Incorrect Master Password. Please try again.'));
@@ -440,8 +511,17 @@ void main() {
     await enter(tester, 'Confirm New Password', recoveredMasterPassword);
     await tapText(tester, 'Recover & Unlock');
     await waitFor(tester, find.text("That recovery key doesn't match this account."));
+    // Splitting created a new recovery key, so the original one no longer works...
     await enter(tester, 'Recovery Key', recoveryKey.toLowerCase());
-    await shot(tester, '26_recovery_flow');
+    await tapText(tester, 'Recover & Unlock');
+    await waitFor(tester, find.text("That recovery key doesn't match this account."));
+    // ...but any 3 of the 5 family shares do.
+    await tapText(tester, 'Family shares');
+    await enter(tester, 'Paste the shares your family sent', '${shares[2]}\n${shares[0]}');
+    await tapText(tester, 'Recover & Unlock');
+    await waitFor(tester, find.textContaining('3 different shares are needed'));
+    await enter(tester, 'Paste the shares your family sent', shares.join('\n'));
+    await shot(tester, '26_recovery_with_family_shares');
     await tapText(tester, 'Recover & Unlock');
     await waitFor(tester, find.text('Quick Add & Scan'));
     // Data encrypted before the recovery still decrypts.
@@ -452,8 +532,12 @@ void main() {
     // ------------------------------------------- Sign out, sign back in
     await tapNav(tester, 'Profile');
     await waitFor(tester, find.text('Profile & Settings'));
-    expect(find.text('Coming soon'), findsOneWidget);
+    expect(find.text('Gmail Auto-Reminders'), findsOneWidget);
     await shot(tester, '27_profile');
+    await tapWidget(tester, find.byKey(const ValueKey('open-gmail-scan')));
+    await waitFor(tester, find.text('How this stays private'));
+    await shot(tester, '27b_gmail_scan');
+    await back(tester);
     await tapText(tester, 'Replay Anchor Feature Tour');
     await tapText(tester, 'Skip');
     await waitFor(tester, find.text('Profile & Settings'));

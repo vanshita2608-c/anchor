@@ -11,6 +11,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:anchor/core/config/app_config.dart';
+import 'package:anchor/core/security/crypto_engine.dart';
 import 'package:anchor/core/security/key_hierarchy_manager.dart';
 import 'package:anchor/core/services/group_service.dart';
 import 'package:anchor/core/services/vault_repository.dart';
@@ -103,7 +104,9 @@ void main() {
 
   test('vault keys, recovery key and public key are stored for the owner', () async {
     if (!_enabled) return;
-    expect((await db().from('user_keys').select('user_id')).single['user_id'], ownerId);
+    final userKeys = (await db().from('user_keys').select('user_id, kdf_algorithm')).single;
+    expect(userKeys['user_id'], ownerId);
+    expect(userKeys['kdf_algorithm'], CryptoEngine.currentKdf, reason: 'new vaults use Argon2id');
     expect((await db().from('wrapped_vault_keys').select('user_id')).single['user_id'], ownerId);
     expect((await db().from('recovery_metadata').select('user_id')).single['user_id'], ownerId);
     final pk = await db().from('user_public_keys').select('user_id, wrapped_private_key');
@@ -238,6 +241,35 @@ void main() {
     expect(await db().from('password_items').select('id'), isEmpty, reason: 'including the item they moved in');
     expect(await db().from('documents').select('id'), isEmpty);
     expect(await db().from('families').select('id'), isEmpty);
+  });
+
+  test('the owner rotates the group key after the member left (migration 009)', () async {
+    if (!_enabled) return;
+    await signInAs(ownerEmail, ownerMasterNow);
+    expect(groups.groupById(groupId)!.needsRotation, isTrue, reason: 'database trigger flagged the group');
+    await groups.rotatePendingKeys();
+    final g = groups.groupById(groupId)!;
+    expect(g.keyVersion, 2);
+    expect(g.needsRotation, isFalse);
+    final rows = await db().from('password_items').select('key_version').eq('family_id', groupId);
+    expect(rows.every((r) => r['key_version'] == 2), isTrue, reason: 'every group item re-encrypted');
+    final pwds = await repo.fetchPasswords(spaceId: groupId, currentSpace: false);
+    expect(await repo.revealPassword(pwds.firstWhere((p) => p.websiteTitle == 'Family Wi-Fi')), 'wifi-secret-9');
+    final doc = (await repo.fetchDocuments(spaceId: groupId, currentSpace: false)).single;
+    expect(doc.filePath, endsWith('.v2'));
+    expect(await repo.downloadDocumentFile(doc), fileBytes);
+    final shares = await db().from('family_key_shares').select('key_version').eq('family_id', groupId);
+    expect(shares.every((s) => s['key_version'] == 2), isTrue, reason: 'old key copies deleted');
+  });
+
+  test('the audit chain verifies, and entries cannot be edited or deleted', () async {
+    if (!_enabled) return;
+    final result = await repo.verifyAuditLog();
+    expect(result.intact, isTrue, reason: result.problem);
+    expect(result.verified, greaterThan(5));
+    await db().from('audit_logs').update({'action': 'TAMPERED'}).eq('user_id', ownerId).then((_) {}, onError: (_) {});
+    await db().from('audit_logs').delete().eq('user_id', ownerId).then((_) {}, onError: (_) {});
+    expect((await repo.verifyAuditLog()).intact, isTrue, reason: 'the API refused both changes');
   });
 
   test('delete account removes everything, including the sign-in', () async {

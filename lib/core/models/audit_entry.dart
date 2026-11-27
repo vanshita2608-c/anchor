@@ -32,6 +32,9 @@ class AuditEntry {
     'PASSWORD_MOVED': 'Password Moved to Another Space',
     'EMERGENCY_CONTACT_EDITED': 'Emergency Contact Edited',
     'GROUP_ACCESS_GRANTED': 'Group Access Granted',
+    'GROUP_KEY_ROTATED': 'Group Key Rotated',
+    'RECOVERY_KEY_SPLIT': 'Recovery Key Split Among Family',
+    'BREACH_SCAN': 'Passwords Checked for Breaches',
   };
 
   String get label => _labels[action] ?? action;

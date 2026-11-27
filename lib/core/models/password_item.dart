@@ -15,6 +15,9 @@ class PasswordItem {
   final String? familyId;
   final String ownerId;
 
+  /// Version of the group key that encrypted this item (1 for Personal).
+  final int keyVersion;
+
   const PasswordItem({
     required this.id,
     required this.websiteTitle,
@@ -28,6 +31,7 @@ class PasswordItem {
     required this.createdAt,
     this.familyId,
     this.ownerId = '',
+    this.keyVersion = 1,
   });
 
   String get strengthLabel {

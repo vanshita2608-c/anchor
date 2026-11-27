@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -84,6 +85,10 @@ class FakeSupabaseServer {
           } else if (prefer.contains('merge-duplicates') && row['id'] != null) {
             existing = table(name).cast<Map<String, dynamic>?>().firstWhere((r) => r!['id'] == row['id'], orElse: () => null);
           }
+          if (name == 'audit_logs' && row['seq'] != null &&
+              table(name).any((r) => r['user_id'] == row['user_id'] && r['seq'] == row['seq'])) {
+            return _json({'code': '23505', 'message': 'duplicate key value violates unique constraint "uq_audit_user_seq"'}, 409);
+          }
           if (existing != null) {
             existing.addAll(row);
             written.add(existing);
@@ -111,7 +116,18 @@ class FakeSupabaseServer {
         return http.Response('', 204);
 
       case 'DELETE':
+        final removed = table(name).where((r) => _matches(r, filters)).toList();
         table(name).removeWhere((r) => _matches(r, filters));
+        // Emulates trg_flag_key_rotation from migration 009.
+        if (name == 'family_members') {
+          for (final m in removed) {
+            for (final f in table('families').where((f) => f['id'] == m['family_id'])) {
+              f['needs_key_rotation'] = true;
+              final next = (f['key_version'] as int? ?? 1) + 1;
+              f['min_key_version'] = max(f['min_key_version'] as int? ?? 1, next);
+            }
+          }
+        }
         return http.Response('', 204);
 
       default:
@@ -204,6 +220,8 @@ class FakeSupabaseServer {
       final v = f.value;
       if (v.startsWith('eq.')) return '${row[f.key]}' == v.substring(3);
       if (v.startsWith('neq.')) return '${row[f.key]}' != v.substring(4);
+      if (v.startsWith('gt.')) return row[f.key] != null && (num.tryParse('${row[f.key]}') ?? 0) > num.parse(v.substring(3));
+      if (v.startsWith('lt.')) return (num.tryParse('${row[f.key] ?? 1}') ?? 0) < num.parse(v.substring(3));
       if (v == 'is.null') return row[f.key] == null;
       if (v.startsWith('in.(') && v.endsWith(')')) {
         final options = v.substring(4, v.length - 1).split(',').map((o) => o.replaceAll('"', ''));
@@ -269,7 +287,8 @@ class FakeSupabaseServer {
     final col = parts.first;
     final desc = parts.contains('desc');
     rows.sort((a, b) {
-      final c = '${a[col]}'.compareTo('${b[col]}');
+      final x = a[col], y = b[col];
+      final c = x is num && y is num ? x.compareTo(y) : '$x'.compareTo('$y');
       return desc ? -c : c;
     });
     return rows;

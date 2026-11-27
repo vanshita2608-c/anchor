@@ -4,6 +4,8 @@ import '../../core/security/biometric_service.dart';
 import '../../core/security/key_hierarchy_manager.dart';
 import '../../core/services/expiry_reminder_service.dart';
 import '../../core/services/group_service.dart';
+import '../../core/services/on_device_scanner.dart';
+import 'security_tools.dart';
 import '../../shared/widgets/recovery_key_dialog.dart';
 import '../../core/services/vault_health.dart';
 import '../../core/services/vault_repository.dart';
@@ -25,6 +27,9 @@ class _SecurityScreenState extends State<SecurityScreen> {
   List<AuditEntry> _audit = [];
   bool? _hasRecoveryKey;
   bool _remindersEnabled = true;
+  bool _scanOnDevice = true;
+  String _kdf = '';
+  bool _hardwareFaceId = false;
 
   @override
   void initState() {
@@ -65,11 +70,17 @@ class _SecurityScreenState extends State<SecurityScreen> {
     final bioEnabled = await BiometricService().isBiometricsEnabled();
     final lockEnabled = await BiometricService().isAutoLockEnabled();
     final reminders = await ExpiryReminderService.instance.isEnabled();
+    final onDevice = await OnDeviceScanner.instance.isPreferred();
+    final kdf = await KeyHierarchyManager().currentKdfParams();
+    final hardware = await KeyHierarchyManager().hasHardwareBoundBiometricKey();
     if (mounted) {
       setState(() {
         _biometricsEnabled = bioEnabled;
         _autoLockEnabled = lockEnabled;
         _remindersEnabled = reminders;
+        _scanOnDevice = onDevice;
+        _kdf = kdf;
+        _hardwareFaceId = hardware;
       });
     }
   }
@@ -148,7 +159,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     SwitchListTile(
                       activeColor: AnchorColors.primaryNavy,
                       title: Text('Face ID / Fingerprint Unlock', style: AnchorTypography.titleSmall),
-                      subtitle: Text('Unlock Anchor securely without typing Master Password', style: AnchorTypography.bodySmall),
+                      subtitle: Text(
+                          _hardwareFaceId
+                              ? 'Key sealed in the Secure Enclave; only a live Face ID match can use it'
+                              : 'Unlock Anchor securely without typing Master Password',
+                          style: AnchorTypography.bodySmall),
                       value: _biometricsEnabled,
                       onChanged: (val) async {
                         setState(() => _biometricsEnabled = val);
@@ -205,7 +220,11 @@ class _SecurityScreenState extends State<SecurityScreen> {
                         child: const Icon(Icons.key, color: AnchorColors.primaryNavy, size: 18),
                       ),
                       title: Text('Change Master Password', style: AnchorTypography.titleSmall),
-                      subtitle: Text('PBKDF2-HMAC-SHA256 • 100,000 Iterations', style: AnchorTypography.bodySmall),
+                      subtitle: Text(
+                          _kdf.startsWith('ARGON2ID')
+                              ? 'Argon2id • 64 MiB memory-hard • 3 passes'
+                              : 'PBKDF2-HMAC-SHA256 • upgrades to Argon2id on next unlock',
+                          style: AnchorTypography.bodySmall),
                       trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
                       onTap: _changeMasterPassword,
                     ),
@@ -233,6 +252,47 @@ class _SecurityScreenState extends State<SecurityScreen> {
                       trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
                       onTap: _createRecoveryKey,
                     ),
+                    const Divider(color: AnchorColors.borderSand, height: 1),
+                    _toolTile(
+                      key: 'split-recovery',
+                      icon: Icons.diversity_3_outlined,
+                      title: 'Split Recovery Key Among Family',
+                      subtitle: 'Shamir\'s Secret Sharing: e.g. any 3 of 5 relatives can recover your vault',
+                      onTap: () => showSplitRecoveryKeyFlow(context),
+                    ),
+                    const Divider(color: AnchorColors.borderSand, height: 1),
+                    _toolTile(
+                      key: 'breach-scan',
+                      icon: Icons.travel_explore,
+                      title: 'Check Passwords for Breaches',
+                      subtitle: 'Have I Been Pwned with k-anonymity; passwords never leave the phone',
+                      onTap: () => showBreachScan(context),
+                    ),
+                    const Divider(color: AnchorColors.borderSand, height: 1),
+                    _toolTile(
+                      key: 'verify-audit',
+                      icon: Icons.fact_check_outlined,
+                      title: 'Verify Audit Log Integrity',
+                      subtitle: 'HMAC-SHA256 hash chain; detects edited or deleted entries',
+                      onTap: () => showAuditVerification(context),
+                    ),
+                    if (OnDeviceScanner.instance.isSupported) ...[
+                      const Divider(color: AnchorColors.borderSand, height: 1),
+                      SwitchListTile(
+                        activeThumbColor: AnchorColors.primaryNavy,
+                        title: Text('Private Document Scanning', style: AnchorTypography.titleSmall),
+                        subtitle: Text(
+                            _scanOnDevice
+                                ? 'Read on this iPhone with Apple Vision; photos never leave the device'
+                                : 'Using Gemini AI in the cloud (more accurate, but the photo is uploaded)',
+                            style: AnchorTypography.bodySmall),
+                        value: _scanOnDevice,
+                        onChanged: (val) async {
+                          setState(() => _scanOnDevice = val);
+                          await OnDeviceScanner.instance.setPreferred(val);
+                        },
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -277,6 +337,21 @@ class _SecurityScreenState extends State<SecurityScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+    );
+  }
+
+  Widget _toolTile({required String key, required IconData icon, required String title, required String subtitle, required VoidCallback onTap}) {
+    return ListTile(
+      key: ValueKey(key),
+      leading: Container(
+        padding: const EdgeInsets.all(8),
+        decoration: const BoxDecoration(color: AnchorColors.creamBox, shape: BoxShape.circle),
+        child: Icon(icon, color: AnchorColors.primaryNavy, size: 18),
+      ),
+      title: Text(title, style: AnchorTypography.titleSmall),
+      subtitle: Text(subtitle, style: AnchorTypography.bodySmall),
+      trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
+      onTap: onTap,
     );
   }
 

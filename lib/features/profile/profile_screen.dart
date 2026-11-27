@@ -10,6 +10,7 @@ import '../../core/services/google_auth_service.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import '../auth/auth_screen.dart';
+import '../gmail/gmail_scan_screen.dart';
 import '../onboarding/feature_tour_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
@@ -193,15 +194,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text('Connect Gmail for Auto-Reminders', style: AnchorTypography.titleSmall),
-                            Text('Scans for bills, warranties, and insurance renewals', style: AnchorTypography.bodySmall),
+                            Text('Gmail Auto-Reminders', style: AnchorTypography.titleSmall),
+                            Text('Finds bills, warranties and renewals. Read-only, on device', style: AnchorTypography.bodySmall),
                           ],
                         ),
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                        decoration: BoxDecoration(color: AnchorColors.creamBox, borderRadius: BorderRadius.circular(8)),
-                        child: Text('Coming soon', style: AnchorTypography.labelMedium.copyWith(color: AnchorColors.textSecondary)),
+                      TextButton(
+                        key: const ValueKey('open-gmail-scan'),
+                        onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const GmailScanScreen())),
+                        child: Text('Scan', style: AnchorTypography.labelLarge.copyWith(color: AnchorColors.ceruleanTeal)),
                       ),
                     ],
                   ),
