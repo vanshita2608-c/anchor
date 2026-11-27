@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import '../../core/models/password_item.dart';
 import '../../core/services/breach_check_service.dart';
 import '../../core/services/group_service.dart';
+import '../../shared/widgets/server_view_sheet.dart';
+import '../../shared/widgets/strength_meter.dart';
 import '../security/security_tools.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
@@ -195,12 +197,14 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                     TextField(
                       controller: pwdCtrl,
                       obscureText: false,
+                      onChanged: (_) => setModalState(() {}),
                       style: AnchorTypography.bodyLarge,
                       decoration: InputDecoration(
                         labelText: existing == null ? 'Password' : 'New Password',
                         helperText: existing == null ? null : 'Leave empty to keep the current password',
                       ),
                     ),
+                    StrengthMeter(password: pwdCtrl.text),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
                       initialValue: category,
@@ -400,6 +404,22 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                   label: Text('Check for breaches', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.ceruleanTeal)),
                 ),
               const SizedBox(height: 16),
+              TextButton.icon(
+                key: const ValueKey('server-view-password'),
+                style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                onPressed: () => showServerViewSheet(context, () async {
+                  final raw = await _repo.serverViewOfPassword(item);
+                  final plain = await _repo.revealPassword(item);
+                  return <ServerViewRow>[
+                    (label: 'Service name', youSee: item.websiteTitle, serverStores: raw['website_title']!),
+                    (label: 'Username', youSee: item.username, serverStores: raw['username']!),
+                    (label: 'Password', youSee: plain, serverStores: raw['encrypted_password']!),
+                    (label: 'Category', youSee: item.category, serverStores: raw['category']!),
+                  ];
+                }),
+                icon: const Icon(Icons.dns_outlined, size: 18, color: AnchorColors.primaryNavy),
+                label: Text('See what the server stores', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.primaryNavy)),
+              ),
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [

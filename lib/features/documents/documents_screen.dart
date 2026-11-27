@@ -12,6 +12,7 @@ import '../../core/services/document_ai_service.dart';
 import '../../core/services/group_service.dart';
 import '../../core/services/on_device_scanner.dart';
 import '../../core/services/vault_repository.dart';
+import '../../shared/widgets/server_view_sheet.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 
@@ -737,6 +738,32 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   style: AnchorTypography.bodySmall,
                 ),
               const SizedBox(height: 8),
+              Center(
+                child: TextButton.icon(
+                  key: const ValueKey('server-view-document'),
+                  onPressed: () => showServerViewSheet(context, () async {
+                    final raw = await _repo.serverViewOfDocument(doc);
+                    return <ServerViewRow>[
+                      (label: 'Title', youSee: doc.title, serverStores: raw['title']!),
+                      (
+                        label: 'Holder & ID number',
+                        youSee: [doc.holderName, doc.idNumber].where((x) => x.isNotEmpty).join(' • '),
+                        serverStores: raw['encrypted_metadata_blob']!,
+                      ),
+                      if (doc.hasFile)
+                        (label: 'Original file', youSee: 'Your ${doc.mimeType == 'application/pdf' ? 'PDF' : 'photo'}', serverStores: raw['file_bytes']!),
+                      (label: 'Category', youSee: doc.category, serverStores: raw['category']!),
+                      (
+                        label: 'Expiry date (kept readable for reminders)',
+                        youSee: raw['expiry_date']!,
+                        serverStores: raw['expiry_date']!,
+                      ),
+                    ];
+                  }),
+                  icon: const Icon(Icons.dns_outlined, color: AnchorColors.primaryNavy),
+                  label: Text('See what the server stores', style: AnchorTypography.bodyMedium),
+                ),
+              ),
               if (GroupService().canEditSpace(doc.familyId))
                 Center(
                   child: TextButton.icon(

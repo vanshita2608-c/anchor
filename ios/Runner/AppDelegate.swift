@@ -22,6 +22,7 @@ import Vision
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "AnchorNative") {
       SecureEnclaveChannel.register(messenger: registrar.messenger())
       VisionOcrChannel.register(messenger: registrar.messenger())
+      ScreenEventsChannel.register(messenger: registrar.messenger())
     }
   }
 }
@@ -132,6 +133,24 @@ enum SecureEnclaveChannel {
       throw error!.takeRetainedValue() as Error
     }
     return clear as Data
+  }
+}
+
+// MARK: - Screen capture detection
+
+/// Tells Dart when the user takes a screenshot, so Anchor can warn them and
+/// record it in the audit log (data-loss prevention).
+enum ScreenEventsChannel {
+  private static var observer: NSObjectProtocol?
+
+  static func register(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(name: "anchor/screen_events", binaryMessenger: messenger)
+    if let observer { NotificationCenter.default.removeObserver(observer) }
+    observer = NotificationCenter.default.addObserver(
+      forName: UIApplication.userDidTakeScreenshotNotification, object: nil, queue: .main
+    ) { _ in
+      channel.invokeMethod("screenshot", arguments: nil)
+    }
   }
 }
 

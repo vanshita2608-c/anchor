@@ -183,6 +183,8 @@ class GroupService extends ChangeNotifier {
 
   /// Loads groups, members, invitations and group keys from Supabase.
   Future<void> load() async {
+    // Group keys can only be unwrapped with the vault open; the next unlock reloads.
+    if (!KeyHierarchyManager().isVaultUnlocked) return;
     final uid = _uid;
     if (_loadedFor != uid) reset(notify: false);
     _loadedFor = uid;

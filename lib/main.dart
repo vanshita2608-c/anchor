@@ -3,6 +3,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'core/config/app_config.dart';
+import 'core/services/screenshot_guard.dart';
 import 'core/theme/anchor_theme.dart';
 import 'features/splash/splash_screen.dart';
 
@@ -17,6 +18,8 @@ void main() async {
     url: AppConfig.supabaseUrl,
     anonKey: AppConfig.supabaseAnonKey,
   );
+
+  ScreenshotGuard.install();
 
   runApp(
     const ProviderScope(
@@ -33,6 +36,7 @@ class AnchorApp extends StatelessWidget {
     return MaterialApp(
       title: 'Anchor — Your Family. Secured.',
       debugShowCheckedModeBanner: false,
+      scaffoldMessengerKey: ScreenshotGuard.messengerKey,
       theme: AnchorTheme.lightTheme,
       home: const SplashScreen(),
     );

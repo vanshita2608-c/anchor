@@ -420,6 +420,46 @@ class VaultRepository extends ChangeNotifier {
     );
   }
 
+  // ----------------------------------------------------- "What the server sees"
+
+  /// The raw columns Supabase stores for a password, exactly as fetched.
+  Future<Map<String, String>> serverViewOfPassword(PasswordItem item) async {
+    final row = (await _db
+            .from('password_items')
+            .select('website_title, username, encrypted_password, password_nonce, password_mac, category')
+            .eq('id', item.id))
+        .single;
+    return {for (final e in row.entries) e.key: '${e.value ?? ''}'};
+  }
+
+  /// The raw columns Supabase stores for a document, plus the first bytes of
+  /// the stored file (ciphertext), as hex.
+  Future<Map<String, String>> serverViewOfDocument(DocumentItem doc) async {
+    final row = (await _db
+            .from('documents')
+            .select('title, category, encrypted_file_path, document_metadata(expiry_date, encrypted_metadata_blob)')
+            .eq('id', doc.id))
+        .single;
+    final rawMeta = row['document_metadata'];
+    final meta = rawMeta is List ? (rawMeta.isEmpty ? null : rawMeta.first) : rawMeta;
+    var fileHead = '';
+    if (doc.hasFile) {
+      try {
+        final sealed = await _db.storage.from(_bucket).download(doc.filePath!);
+        fileHead = sealed.take(24).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ');
+      } catch (e) {
+        debugPrint('Server view file notice: $e');
+      }
+    }
+    return {
+      'title': '${row['title']}',
+      'category': '${row['category']}',
+      'expiry_date': '${meta?['expiry_date'] ?? ''}',
+      'encrypted_metadata_blob': '${meta?['encrypted_metadata_blob'] ?? ''}',
+      'file_bytes': fileHead,
+    };
+  }
+
   // ------------------------------------------------------------- Key rotation
 
   /// Re-encrypts every item of a group still on a key older than [version]

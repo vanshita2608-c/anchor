@@ -35,6 +35,7 @@ class AuditEntry {
     'GROUP_KEY_ROTATED': 'Group Key Rotated',
     'RECOVERY_KEY_SPLIT': 'Recovery Key Split Among Family',
     'BREACH_SCAN': 'Passwords Checked for Breaches',
+    'SCREENSHOT_TAKEN': 'Screenshot Taken While Vault Open',
   };
 
   String get label => _labels[action] ?? action;

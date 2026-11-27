@@ -15,6 +15,7 @@ import 'dart:ui' as ui;
 
 import 'package:anchor/core/security/key_hierarchy_manager.dart';
 import 'package:anchor/core/services/breach_check_service.dart';
+import 'package:anchor/core/services/screenshot_guard.dart';
 import 'package:anchor/core/services/vault_repository.dart';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
@@ -22,6 +23,7 @@ import 'package:http/testing.dart';
 import 'package:anchor/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -175,6 +177,7 @@ void main() {
   }
 
   setUpAll(() async {
+    ScreenshotGuard.install();
     // Breach checks answered locally, so the test never touches the network:
     // "1234" is reported as leaked, everything else as clean.
     final leaked = sha1.convert(utf8.encode('1234')).toString().toUpperCase();
@@ -303,7 +306,10 @@ void main() {
       await settle(tester);
       await tester.tap(find.text(category).last);
       await settle(tester);
-      if (service == 'Home Wi-Fi') await shot(tester, '11_add_password_form');
+      if (service == 'Home Wi-Fi') {
+        expect(find.byKey(const ValueKey('crack-time')), findsOneWidget, reason: 'live strength meter');
+        await shot(tester, '11_add_password_form');
+      }
       await tapText(tester, 'Save Password to Vault');
       if (leaked) {
         await waitFor(tester, find.text('This password has been leaked'));
@@ -327,6 +333,11 @@ void main() {
     await tester.tap(find.byTooltip('Reveal'));
     await waitFor(tester, find.text('1234'));
     await shot(tester, '13_password_revealed');
+    await tapWidget(tester, find.byKey(const ValueKey('server-view-password')));
+    await waitFor(tester, find.text('What the Server Sees'));
+    await waitFor(tester, find.textContaining('enc1:'));
+    await shot(tester, '13b_server_view');
+    await closeSheet(tester);
     await tapText(tester, 'Delete Password');
     await tapText(tester, 'Delete', last: true);
     await waitGone(tester, find.text('Netflix'));
@@ -369,6 +380,11 @@ void main() {
     await tapText(tester, 'Health Insurance Card');
     await waitFor(tester, find.text('Decrypt File'));
     await shot(tester, '17_document_details');
+    await tapWidget(tester, find.byKey(const ValueKey('server-view-document')));
+    await waitFor(tester, find.text('What the Server Sees'));
+    await waitFor(tester, find.textContaining('enc1:'));
+    await shot(tester, '17b_server_view_document');
+    await closeSheet(tester);
     await tapText(tester, 'Decrypt File');
     await waitFor(tester, find.byType(InteractiveViewer));
     await shot(tester, '18_decrypted_image');
@@ -383,6 +399,15 @@ void main() {
     // --------------------------------------------------- Alerts and search
     await waitFor(tester, find.text('1 Document'));
     await shot(tester, '19_dashboard_with_items');
+    // iOS reports a screenshot -> warning + audit entry.
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      'anchor/screen_events',
+      const StandardMethodCodec().encodeMethodCall(const MethodCall('screenshot')),
+      (_) {},
+    );
+    await waitFor(tester, find.byKey(const ValueKey('screenshot-warning')));
+    await shot(tester, '19b_screenshot_detected');
+    await settle(tester, 300);
     await tapWidget(tester, find.byKey(const ValueKey('open-alerts')));
     expect(find.text('Expiry Alerts'), findsOneWidget);
     await closeSheet(tester);
@@ -459,7 +484,7 @@ void main() {
     ];
     expect(shares.every((s) => s.startsWith('ANCHOR-SHARE-')), isTrue);
     await shot(tester, '24c_family_shares');
-    await tester.scrollUntilVisible(find.text("I've Handed Them Out"), 300, scrollable: find.byType(Scrollable).last);
+    await tester.dragUntilVisible(find.text("I've Handed Them Out"), find.byType(ListView).last, const Offset(0, -300));
     await tapText(tester, "I've Handed Them Out");
 
     await tapText(tester, 'Change Master Password');
