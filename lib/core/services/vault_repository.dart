@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:math';
+import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -8,25 +8,27 @@ import '../models/document_item.dart';
 import '../models/emergency_contact.dart';
 import '../models/password_item.dart';
 import '../security/crypto_engine.dart';
-import '../security/key_hierarchy_manager.dart';
 import 'current_user.dart';
+import 'expiry_reminder_service.dart';
+import 'group_service.dart';
 import 'profile_service.dart';
 
-/// Reads and writes the signed-in user's vault data in Supabase.
+/// Reads and writes vault data in Supabase.
 ///
-/// Sensitive values (document ID numbers, holder names, passwords) are
-/// encrypted on the device with the vault key before upload, so Supabase only
-/// ever stores ciphertext for them. Every query is filtered by the user's id
-/// on top of the row-level security policies.
+/// Every item lives in one space: Personal (encrypted with the user's vault
+/// key) or one group (encrypted with that group's key). Titles, usernames,
+/// holder names, ID numbers, passwords, files and contact details are all
+/// encrypted on the device; Supabase sees ciphertext plus the category and
+/// expiry date (which reminders need).
 ///
-/// Listeners are notified after every successful write so screens like the
-/// dashboard can refresh.
+/// Listeners are notified after every change so screens can refresh.
 class VaultRepository extends ChangeNotifier {
   static final VaultRepository _instance = VaultRepository._internal();
   factory VaultRepository() => _instance;
   VaultRepository._internal();
 
   SupabaseClient get _db => Supabase.instance.client;
+  GroupService get _groups => GroupService();
 
   String get _uid {
     final uid = CurrentUser.id;
@@ -34,18 +36,17 @@ class VaultRepository extends ChangeNotifier {
     return uid;
   }
 
-  SecretKey get _vek {
-    final vek = KeyHierarchyManager().activeVek;
-    if (vek == null) throw StateError('Vault is locked. Unlock it with your master password.');
-    return vek;
-  }
+  SecretKey get _vek => _groups.keyForSpace(null);
 
-  Future<String> _seal(Map<String, dynamic> data) async {
-    final box = await CryptoEngine.encryptString(plaintext: jsonEncode(data), secretKey: _vek);
+  /// Tells listening screens to reload (e.g. after switching space).
+  void refresh() => notifyListeners();
+
+  Future<String> _sealBlob(Map<String, dynamic> data, SecretKey key) async {
+    final box = await CryptoEngine.encryptString(plaintext: jsonEncode(data), secretKey: key);
     return jsonEncode(box);
   }
 
-  Future<Map<String, dynamic>?> _open(String? blob) async {
+  Future<Map<String, dynamic>?> _openBlob(String? blob, SecretKey key) async {
     if (blob == null || blob.isEmpty) return null;
     try {
       final box = Map<String, dynamic>.from(jsonDecode(blob) as Map);
@@ -53,7 +54,7 @@ class VaultRepository extends ChangeNotifier {
         ciphertextBase64: box['ciphertext'] as String,
         nonceBase64: box['nonce'] as String,
         macBase64: box['mac'] as String,
-        secretKey: _vek,
+        secretKey: key,
       );
       return Map<String, dynamic>.from(jsonDecode(plain) as Map);
     } catch (e) {
@@ -62,50 +63,115 @@ class VaultRepository extends ChangeNotifier {
     }
   }
 
+  Future<String> _openText(String? stored, SecretKey key) async {
+    try {
+      return await CryptoEngine.openField(stored, key);
+    } catch (e) {
+      debugPrint('Field decrypt notice: $e');
+      return 'Unreadable item';
+    }
+  }
+
+  /// Rows of [table] in [spaceId]: the user's own Personal rows, or every row of the group.
+  PostgrestFilterBuilder<List<Map<String, dynamic>>> _inSpace(
+    PostgrestFilterBuilder<List<Map<String, dynamic>>> query,
+    String? spaceId,
+  ) {
+    return spaceId == null ? query.eq('owner_id', _uid).isFilter('family_id', null) : query.eq('family_id', spaceId);
+  }
+
   static String _isoDate(DateTime d) =>
       '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
   // ---------------------------------------------------------------- Documents
 
-  Future<List<DocumentItem>> fetchDocuments() async {
-    final rows = await _db
-        .from('documents')
-        .select('id, title, category, created_at, document_metadata(expiry_date, encrypted_metadata_blob)')
-        .eq('owner_id', _uid)
-        .order('created_at', ascending: false);
+  static const String _bucket = 'vault-documents';
+  static const String _docColumns = 'id, owner_id, family_id, title, category, created_at, encrypted_file_path, mime_type, '
+      'encryption_nonce, document_metadata(expiry_date, encrypted_metadata_blob)';
 
-    final items = <DocumentItem>[];
-    for (final row in rows) {
-      final rawMeta = row['document_metadata'];
-      final meta = rawMeta is List ? (rawMeta.isEmpty ? null : rawMeta.first) : rawMeta;
-      final details = await _open(meta?['encrypted_metadata_blob'] as String?);
-      final expiry = meta?['expiry_date'] as String?;
-      items.add(DocumentItem(
-        id: row['id'] as String,
-        title: row['title'] as String,
-        category: row['category'] as String,
-        holderName: details?['holder_name'] as String? ?? '',
-        idNumber: details?['id_number'] as String? ?? '',
-        expiryDate: expiry != null ? DateTime.parse(expiry) : null,
-        createdAt: DateTime.parse(row['created_at'] as String),
-      ));
-    }
-    return items;
+  /// Documents in the current space (or [spaceId] when given).
+  Future<List<DocumentItem>> fetchDocuments({String? spaceId, bool currentSpace = true}) async {
+    final space = currentSpace ? _groups.currentSpaceId : spaceId;
+    final key = _groups.keyForSpace(space);
+    final rows = await _inSpace(_db.from('documents').select(_docColumns), space).order('created_at', ascending: false);
+    return [for (final row in rows) await _documentFromRow(row, key)];
   }
 
-  Future<void> addDocument({
+  Future<DocumentItem> _documentFromRow(Map<String, dynamic> row, SecretKey key) async {
+    final rawMeta = row['document_metadata'];
+    final meta = rawMeta is List ? (rawMeta.isEmpty ? null : rawMeta.first) : rawMeta;
+    final details = await _openBlob(meta?['encrypted_metadata_blob'] as String?, key);
+    final expiry = meta?['expiry_date'] as String?;
+    return DocumentItem(
+      id: row['id'] as String,
+      title: await _openText(row['title'] as String?, key),
+      category: row['category'] as String,
+      holderName: details?['holder_name'] as String? ?? '',
+      idNumber: details?['id_number'] as String? ?? '',
+      expiryDate: expiry != null ? DateTime.parse(expiry) : null,
+      createdAt: DateTime.parse(row['created_at'] as String),
+      filePath: row['encrypted_file_path'] as String?,
+      mimeType: row['mime_type'] as String?,
+      fileNonce: row['encryption_nonce'] as String?,
+      familyId: row['family_id'] as String?,
+      ownerId: row['owner_id'] as String? ?? '',
+    );
+  }
+
+  void _refreshReminders() {
+    fetchAllExpiryDates()
+        .then(ExpiryReminderService.instance.reschedule)
+        .catchError((Object e) {
+      debugPrint('Reminder refresh notice: $e');
+      return 0;
+    });
+  }
+
+  /// Expiry dates of every document the user can see, in every space. Dates are
+  /// stored unencrypted, so this works even for groups awaiting access.
+  Future<List<DateTime>> fetchAllExpiryDates() async {
+    final spaces = <String?>[null, ..._groups.groups.map((g) => g.id)];
+    final dates = <DateTime>[];
+    for (final space in spaces) {
+      final rows = await _inSpace(_db.from('documents').select('id, document_metadata(expiry_date)'), space);
+      for (final row in rows) {
+        final raw = row['document_metadata'];
+        final meta = raw is List ? (raw.isEmpty ? null : raw.first) : raw;
+        final expiry = meta?['expiry_date'] as String?;
+        if (expiry != null) dates.add(DateTime.parse(expiry));
+      }
+    }
+    return dates;
+  }
+
+  /// Saves a document in the current space (or [spaceId]). When [fileBytes]
+  /// are given, the original file is encrypted on the device and uploaded.
+  ///
+  /// Returns false if the details were saved but the file upload failed.
+  Future<bool> addDocument({
     required String title,
     required String category,
     String holderName = '',
     String idNumber = '',
     DateTime? expiryDate,
+    Uint8List? fileBytes,
+    String? mimeType,
+    String? spaceId,
+    bool currentSpace = true,
   }) async {
+    final space = currentSpace ? _groups.currentSpaceId : spaceId;
+    final key = _groups.keyForSpace(space);
     await ProfileService.ensureProfile();
-    final blob = await _seal({'holder_name': holderName, 'id_number': idNumber});
+    final blob = await _sealBlob({'holder_name': holderName, 'id_number': idNumber}, key);
 
     final inserted = await _db
         .from('documents')
-        .insert({'owner_id': _uid, 'title': title, 'category': category})
+        .insert({
+          'owner_id': _uid,
+          'family_id': space,
+          'title': await CryptoEngine.sealField(title, key),
+          'category': category,
+        })
         .select('id');
     final docId = inserted.first['id'] as String;
 
@@ -120,34 +186,166 @@ class VaultRepository extends ChangeNotifier {
       rethrow;
     }
 
+    var fileSaved = true;
+    if (fileBytes != null && fileBytes.isNotEmpty) {
+      fileSaved = await _attachFile(docId, space, key, fileBytes, mimeType ?? 'application/octet-stream');
+    }
+
     await _log('DOCUMENT_ADDED', 'DOCUMENT', docId);
-    notifyListeners();
+    _refreshReminders();
+    return fileSaved;
+  }
+
+  /// Personal files live under `<user id>/`, group files under `family/<group id>/`,
+  /// matching the storage policies in migrations 007 and 008.
+  String _filePath(String docId, String? space) => space == null ? '$_uid/$docId' : 'family/$space/$docId';
+
+  Future<bool> _attachFile(String docId, String? space, SecretKey key, Uint8List bytes, String mimeType) async {
+    final path = _filePath(docId, space);
+    try {
+      final enc = await CryptoEngine.encryptBytes(bytes, key);
+      // The bucket only accepts image/PDF content types, so the ciphertext is
+      // uploaded under the original type. Storage never sees the plaintext.
+      await _db.storage.from(_bucket).uploadBinary(
+            path,
+            enc.sealed,
+            fileOptions: FileOptions(contentType: mimeType, upsert: true),
+          );
+      await _db.from('documents').update({
+        'encrypted_file_path': path,
+        'file_size_bytes': bytes.length,
+        'mime_type': mimeType,
+        'encryption_nonce': enc.nonce,
+      }).eq('id', docId);
+      return true;
+    } catch (e) {
+      debugPrint('Document file upload notice: $e');
+      return false;
+    }
+  }
+
+  /// Downloads and decrypts the original file of [doc].
+  Future<Uint8List> downloadDocumentFile(DocumentItem doc) async {
+    if (!doc.hasFile) throw StateError('This document has no stored file.');
+    final sealed = await _db.storage.from(_bucket).download(doc.filePath!);
+    final clear = await CryptoEngine.decryptBytes(sealed, doc.fileNonce!, _groups.keyForSpace(doc.familyId));
+    await _log('DOCUMENT_OPENED', 'DOCUMENT', doc.id);
+    return clear;
+  }
+
+  /// Saves edits to [doc]. Passing a different [moveToSpace] re-encrypts the
+  /// document (and its file) with the new space's key and moves it there.
+  Future<void> updateDocument(
+    DocumentItem doc, {
+    required String title,
+    required String category,
+    required String holderName,
+    required String idNumber,
+    DateTime? expiryDate,
+    String? moveToSpace,
+    bool move = false,
+  }) async {
+    final target = move ? moveToSpace : doc.familyId;
+    final key = _groups.keyForSpace(target);
+    final changes = <String, dynamic>{
+      'title': await CryptoEngine.sealField(title, key),
+      'category': category,
+      'family_id': target,
+    };
+
+    if (target != doc.familyId && doc.hasFile) {
+      final clear = await downloadDocumentFile(doc);
+      final enc = await CryptoEngine.encryptBytes(clear, key);
+      final newPath = _filePath(doc.id, target);
+      await _db.storage.from(_bucket).uploadBinary(
+            newPath,
+            enc.sealed,
+            fileOptions: FileOptions(contentType: doc.mimeType ?? 'application/octet-stream', upsert: true),
+          );
+      changes['encrypted_file_path'] = newPath;
+      changes['encryption_nonce'] = enc.nonce;
+    }
+
+    await _db.from('documents').update(changes).eq('id', doc.id);
+    await _db.from('document_metadata').update({
+      'expiry_date': expiryDate != null ? _isoDate(expiryDate) : null,
+      'encrypted_metadata_blob': await _sealBlob({'holder_name': holderName, 'id_number': idNumber}, key),
+    }).eq('document_id', doc.id);
+
+    if (changes.containsKey('encrypted_file_path') && doc.filePath != changes['encrypted_file_path']) {
+      try {
+        await _db.storage.from(_bucket).remove([doc.filePath!]);
+      } catch (e) {
+        debugPrint('Old file cleanup notice: $e');
+      }
+    }
+    await _log(target != doc.familyId ? 'DOCUMENT_MOVED' : 'DOCUMENT_EDITED', 'DOCUMENT', doc.id);
+    _refreshReminders();
+  }
+
+  Future<void> deleteDocument(DocumentItem doc) async {
+    if (doc.filePath != null) {
+      try {
+        await _db.storage.from(_bucket).remove([doc.filePath!]);
+      } catch (e) {
+        debugPrint('Document file delete notice: $e');
+      }
+    }
+    await _db.from('documents').delete().eq('id', doc.id);
+    await _log('DOCUMENT_DELETED', 'DOCUMENT', doc.id);
+    _refreshReminders();
   }
 
   // ---------------------------------------------------------------- Passwords
 
-  Future<List<PasswordItem>> fetchPasswords() async {
-    final rows = await _db
-        .from('password_items')
-        .select('id, website_title, username, category, access_level, security_score_rating, '
-            'encrypted_password, password_nonce, password_mac, created_at')
-        .eq('owner_id', _uid)
-        .order('created_at', ascending: false);
+  Future<List<PasswordItem>> fetchPasswords({String? spaceId, bool currentSpace = true}) async {
+    final space = currentSpace ? _groups.currentSpaceId : spaceId;
+    final key = _groups.keyForSpace(space);
+    final rows = await _inSpace(
+      _db.from('password_items').select('id, owner_id, family_id, website_title, username, category, access_level, '
+          'security_score_rating, encrypted_password, password_nonce, password_mac, created_at'),
+      space,
+    ).order('created_at', ascending: false);
 
-    return rows
-        .map((row) => PasswordItem(
-              id: row['id'] as String,
-              websiteTitle: row['website_title'] as String,
-              username: row['username'] as String,
-              category: row['category'] as String? ?? 'General',
-              accessLevel: row['access_level'] as String? ?? 'Only Me',
-              securityScore: row['security_score_rating'] as int? ?? 0,
-              encryptedPassword: row['encrypted_password'] as String,
-              passwordNonce: row['password_nonce'] as String,
-              passwordMac: row['password_mac'] as String? ?? '',
-              createdAt: DateTime.parse(row['created_at'] as String),
-            ))
-        .toList();
+    return [
+      for (final row in rows)
+        PasswordItem(
+          id: row['id'] as String,
+          websiteTitle: await _openText(row['website_title'] as String?, key),
+          username: await _openText(row['username'] as String?, key),
+          category: row['category'] as String? ?? 'General',
+          accessLevel: space == null ? 'Only Me' : _groups.groupById(space)?.name ?? 'Group',
+          securityScore: row['security_score_rating'] as int? ?? 0,
+          encryptedPassword: row['encrypted_password'] as String,
+          passwordNonce: row['password_nonce'] as String,
+          passwordMac: row['password_mac'] as String? ?? '',
+          createdAt: DateTime.parse(row['created_at'] as String),
+          familyId: row['family_id'] as String?,
+          ownerId: row['owner_id'] as String? ?? '',
+        ),
+    ];
+  }
+
+  Future<Map<String, dynamic>> _passwordColumns({
+    required String websiteTitle,
+    required String username,
+    required String password,
+    required String category,
+    required String? space,
+  }) async {
+    final key = _groups.keyForSpace(space);
+    final box = await CryptoEngine.encryptString(plaintext: password, secretKey: key);
+    return {
+      'family_id': space,
+      'website_title': await CryptoEngine.sealField(websiteTitle, key),
+      'username': await CryptoEngine.sealField(username, key),
+      'encrypted_password': box['ciphertext'],
+      'password_nonce': box['nonce'],
+      'password_mac': box['mac'],
+      'category': category,
+      'access_level': space == null ? 'Only Me' : 'Group',
+      'security_score_rating': scorePassword(password),
+    };
   }
 
   Future<void> addPassword({
@@ -155,25 +353,45 @@ class VaultRepository extends ChangeNotifier {
     required String username,
     required String password,
     required String category,
-    required String accessLevel,
+    String? spaceId,
+    bool currentSpace = true,
   }) async {
+    final space = currentSpace ? _groups.currentSpaceId : spaceId;
     await ProfileService.ensureProfile();
-    final box = await CryptoEngine.encryptString(plaintext: password, secretKey: _vek);
-
     final inserted = await _db.from('password_items').insert({
       'owner_id': _uid,
-      'website_title': websiteTitle,
-      'username': username,
-      'encrypted_password': box['ciphertext'],
-      'password_nonce': box['nonce'],
-      'password_mac': box['mac'],
-      'category': category,
-      'access_level': accessLevel,
-      'security_score_rating': scorePassword(password),
+      ...await _passwordColumns(
+        websiteTitle: websiteTitle,
+        username: username,
+        password: password,
+        category: category,
+        space: space,
+      ),
     }).select('id');
-
     await _log('PASSWORD_ADDED', 'PASSWORD', inserted.first['id'] as String);
-    notifyListeners();
+  }
+
+  /// Saves edits. An empty [newPassword] keeps the current one. Moving to
+  /// another space re-encrypts everything with that space's key.
+  Future<void> updatePassword(
+    PasswordItem item, {
+    required String websiteTitle,
+    required String username,
+    String newPassword = '',
+    required String category,
+    String? moveToSpace,
+    bool move = false,
+  }) async {
+    final target = move ? moveToSpace : item.familyId;
+    final password = newPassword.isEmpty ? await revealPassword(item) : newPassword;
+    await _db.from('password_items').update(await _passwordColumns(
+          websiteTitle: websiteTitle,
+          username: username,
+          password: password,
+          category: category,
+          space: target,
+        )).eq('id', item.id);
+    await _log(target != item.familyId ? 'PASSWORD_MOVED' : 'PASSWORD_EDITED', 'PASSWORD', item.id);
   }
 
   Future<String> revealPassword(PasswordItem item) {
@@ -181,9 +399,18 @@ class VaultRepository extends ChangeNotifier {
       ciphertextBase64: item.encryptedPassword,
       nonceBase64: item.passwordNonce,
       macBase64: item.passwordMac,
-      secretKey: _vek,
+      secretKey: _groups.keyForSpace(item.familyId),
     );
   }
+
+  Future<void> deletePassword(PasswordItem item) async {
+    await _db.from('password_items').delete().eq('id', item.id);
+    await _log('PASSWORD_DELETED', 'PASSWORD', item.id);
+  }
+
+  /// Records that a password was revealed or copied.
+  Future<void> logPasswordAccess(PasswordItem item, {required bool copied}) =>
+      _log(copied ? 'PASSWORD_COPIED' : 'PASSWORD_REVEALED', 'PASSWORD', item.id);
 
   /// Simple 0-100 strength score from length and character variety.
   static int scorePassword(String password) {
@@ -196,6 +423,7 @@ class VaultRepository extends ChangeNotifier {
   }
 
   // ------------------------------------------------------- Emergency contacts
+  // Always personal; name, relationship and phone are encrypted with the vault key.
 
   Future<List<EmergencyContact>> fetchEmergencyContacts() async {
     final rows = await _db
@@ -204,15 +432,22 @@ class VaultRepository extends ChangeNotifier {
         .eq('user_id', _uid)
         .order('created_at');
 
-    return rows
-        .map((row) => EmergencyContact(
-              id: row['id'] as String,
-              name: row['contact_name'] as String? ?? '',
-              relationship: row['relationship'] as String? ?? 'Emergency Contact',
-              phone: row['contact_phone'] as String? ?? '',
-            ))
-        .toList();
+    return [
+      for (final row in rows)
+        EmergencyContact(
+          id: row['id'] as String,
+          name: await _openText(row['contact_name'] as String?, _vek),
+          relationship: await _openText(row['relationship'] as String? ?? 'Emergency Contact', _vek),
+          phone: await _openText(row['contact_phone'] as String?, _vek),
+        ),
+    ];
   }
+
+  Future<Map<String, dynamic>> _contactColumns(String name, String relationship, String phone) async => {
+        'contact_name': await CryptoEngine.sealField(name, _vek),
+        'relationship': await CryptoEngine.sealField(relationship, _vek),
+        'contact_phone': await CryptoEngine.sealField(phone, _vek),
+      };
 
   Future<void> addEmergencyContact({
     required String name,
@@ -220,106 +455,90 @@ class VaultRepository extends ChangeNotifier {
     required String phone,
   }) async {
     await ProfileService.ensureProfile();
-    final inserted = await _db.from('emergency_contacts').insert({
-      'user_id': _uid,
-      'contact_name': name,
-      'relationship': relationship,
-      'contact_phone': phone,
-    }).select('id');
-
-    await _log('EMERGENCY_CONTACT_ADDED', 'EMERGENCY_CONTACT', inserted.first['id'] as String);
-    notifyListeners();
-  }
-
-  // ------------------------------------------------------------------- Family
-
-  /// Returns the user's family vault name, or null if none was saved yet.
-  Future<String?> fetchFamilyName() async {
-    final rows = await _db.from('families').select('name').eq('owner_id', _uid).limit(1);
-    return rows.isEmpty ? null : rows.first['name'] as String;
-  }
-
-  Future<String> _familyId() async {
-    final rows = await _db.from('families').select('id').eq('owner_id', _uid).limit(1);
-    if (rows.isNotEmpty) return rows.first['id'] as String;
-    return saveFamilyName('${CurrentUser.defaultVaultName} Vault');
-  }
-
-  /// Creates or renames the user's family vault and returns its id.
-  Future<String> saveFamilyName(String name) async {
-    await ProfileService.ensureProfile();
-    final rows = await _db
-        .from('families')
-        .upsert({'owner_id': _uid, 'name': name}, onConflict: 'owner_id')
+    final inserted = await _db
+        .from('emergency_contacts')
+        .insert({'user_id': _uid, ...await _contactColumns(name, relationship, phone)})
         .select('id');
-    return rows.first['id'] as String;
+    await _log('EMERGENCY_CONTACT_ADDED', 'EMERGENCY_CONTACT', inserted.first['id'] as String);
   }
 
-  /// Family members the user added (stored as invitations until they join).
-  Future<List<Map<String, String>>> fetchFamilyInvitations() async {
-    final rows = await _db
-        .from('family_invitations')
-        .select('invitee_name, invitee_email, relation, role, status')
-        .eq('inviter_id', _uid)
-        .order('created_at');
-
-    return rows
-        .map((row) => {
-              'name': row['invitee_name'] as String? ?? '',
-              'email': row['invitee_email'] as String,
-              'relation': row['relation'] as String? ?? '',
-              'role': roleLabel(row['role'] as String),
-            })
-        .toList();
-  }
-
-  Future<void> addFamilyInvitation({
+  Future<void> updateEmergencyContact(
+    EmergencyContact contact, {
     required String name,
-    required String email,
-    required String relation,
-    required String role,
+    required String relationship,
+    required String phone,
   }) async {
-    final familyId = await _familyId();
-    final inserted = await _db.from('family_invitations').insert({
-      'family_id': familyId,
-      'inviter_id': _uid,
-      'invitee_name': name,
-      'invitee_email': email,
-      'relation': relation,
-      'role': roleCode(role),
-      'invitation_code': _randomCode(),
-      'expires_at': DateTime.now().toUtc().add(const Duration(days: 30)).toIso8601String(),
-    }).select('id');
-
-    await _log('FAMILY_MEMBER_INVITED', 'FAMILY_INVITATION', inserted.first['id'] as String);
-    notifyListeners();
+    await _db
+        .from('emergency_contacts')
+        .update(await _contactColumns(name, relationship, phone))
+        .eq('id', contact.id)
+        .eq('user_id', _uid);
+    await _log('EMERGENCY_CONTACT_EDITED', 'EMERGENCY_CONTACT', contact.id);
   }
 
-  static String roleCode(String label) => label.toUpperCase().replaceAll(' ', '_');
+  Future<void> deleteEmergencyContact(EmergencyContact contact) async {
+    await _db.from('emergency_contacts').delete().eq('id', contact.id).eq('user_id', _uid);
+    await _log('EMERGENCY_CONTACT_REMOVED', 'EMERGENCY_CONTACT', contact.id);
+  }
 
-  static String roleLabel(String code) => code
-      .split('_')
-      .map((w) => w.isEmpty ? w : w[0] + w.substring(1).toLowerCase())
-      .join(' ');
+  // ------------------------------------------------- Encrypting legacy rows
 
-  static String _randomCode() {
-    final rnd = Random.secure();
-    return base64Url.encode(List<int>.generate(12, (_) => rnd.nextInt(256))).replaceAll('=', '');
+  /// Rows saved before field encryption have plaintext titles, usernames and
+  /// contact details. Re-saves the user's own Personal rows encrypted.
+  /// Returns how many rows were upgraded.
+  Future<int> encryptLegacyFields() async {
+    final vek = _vek;
+    var upgraded = 0;
+
+    final docs = await _db.from('documents').select('id, title').eq('owner_id', _uid).isFilter('family_id', null);
+    for (final d in docs) {
+      if (CryptoEngine.isSealedField(d['title'] as String?)) continue;
+      await _db.from('documents').update({'title': await CryptoEngine.sealField(d['title'] as String, vek)}).eq('id', d['id']);
+      upgraded++;
+    }
+
+    final pwds = await _db.from('password_items').select('id, website_title, username').eq('owner_id', _uid).isFilter('family_id', null);
+    for (final p in pwds) {
+      if (CryptoEngine.isSealedField(p['website_title'] as String?)) continue;
+      await _db.from('password_items').update({
+        'website_title': await CryptoEngine.sealField(p['website_title'] as String, vek),
+        'username': await CryptoEngine.sealField(p['username'] as String? ?? '', vek),
+      }).eq('id', p['id']);
+      upgraded++;
+    }
+
+    final contacts = await _db.from('emergency_contacts').select('id, contact_name, relationship, contact_phone').eq('user_id', _uid);
+    for (final c in contacts) {
+      if (CryptoEngine.isSealedField(c['contact_name'] as String?)) continue;
+      await _db.from('emergency_contacts').update(await _contactColumns(
+            c['contact_name'] as String? ?? '',
+            c['relationship'] as String? ?? 'Emergency Contact',
+            c['contact_phone'] as String? ?? '',
+          )).eq('id', c['id']);
+      upgraded++;
+    }
+    if (upgraded > 0) notifyListeners();
+    return upgraded;
   }
 
   // ---------------------------------------------------------------- Activity
 
-  Future<void> _log(String action, String targetType, String targetId) async {
+  /// Records a security event such as a vault unlock.
+  Future<void> logEvent(String action) => _log(action, 'VAULT', null);
+
+  Future<void> _log(String action, String targetType, String? targetId) async {
     try {
       await _db.from('audit_logs').insert({
         'user_id': _uid,
         'action': action,
         'target_type': targetType,
-        'target_id': targetId,
+        if (targetId != null) 'target_id': targetId,
       });
     } catch (e) {
       debugPrint('Audit log notice: $e');
     }
+    // Every logged change refreshes the screens listening (Home, Vault, Security).
+    notifyListeners();
   }
 
   Future<List<AuditEntry>> fetchRecentActivity({int limit = 5}) async {
@@ -339,8 +558,77 @@ class VaultRepository extends ChangeNotifier {
         .toList();
   }
 
-  Future<int> countPasswords() async {
-    final rows = await _db.from('password_items').select('id').eq('owner_id', _uid);
-    return rows.length;
+  // ------------------------------------------------------ Export & deletion
+
+  /// Everything needed to restore the Personal vault, still encrypted: item
+  /// ciphertext plus the password-wrapped vault key. Useless without the
+  /// master password. Group items belong to their groups and aren't included.
+  Future<Map<String, dynamic>> exportEncryptedBackup() async {
+    final uid = _uid;
+    Future<List<dynamic>> rows(String table, String column) => _db.from(table).select().eq(column, uid);
+    final documents = await _db.from('documents').select('*, document_metadata(*)').eq('owner_id', uid).isFilter('family_id', null);
+    final passwords = await _db.from('password_items').select().eq('owner_id', uid).isFilter('family_id', null);
+    final backup = {
+      'format': 'anchor-encrypted-backup',
+      'version': 2,
+      'exported_at': DateTime.now().toUtc().toIso8601String(),
+      'cipher': 'AES-256-GCM; key wrapped with PBKDF2-HMAC-SHA256 (100,000 iterations)',
+      'user_keys': await rows('user_keys', 'user_id'),
+      'wrapped_vault_keys': await rows('wrapped_vault_keys', 'user_id'),
+      'documents': documents,
+      'password_items': passwords,
+      'emergency_contacts': await rows('emergency_contacts', 'user_id'),
+    };
+    await _log('VAULT_EXPORTED', 'VAULT', null);
+    return backup;
+  }
+
+  /// Permanently deletes every vault item, file and key of the signed-in user,
+  /// deletes the groups they own (with their items), leaves the others, then
+  /// asks Supabase to delete the account itself (needs migration 007).
+  /// Returns true if the account was deleted too, false if only the data was.
+  Future<bool> deleteAllVaultData() async {
+    final uid = _uid;
+    Future<void> removeFolder(String folder) async {
+      try {
+        final files = await _db.storage.from(_bucket).list(path: folder);
+        if (files.isNotEmpty) {
+          await _db.storage.from(_bucket).remove([for (final f in files) '$folder/${f.name}']);
+        }
+      } catch (e) {
+        debugPrint('Storage wipe notice: $e');
+      }
+    }
+
+    await removeFolder(uid);
+    final owned = await _db.from('families').select('id').eq('owner_id', uid);
+    for (final f in owned) {
+      final fid = f['id'] as String;
+      await removeFolder('family/$fid');
+      await _db.from('documents').delete().eq('family_id', fid);
+      await _db.from('password_items').delete().eq('family_id', fid);
+      await _db.from('family_key_shares').delete().eq('family_id', fid);
+      await _db.from('family_invitations').delete().eq('family_id', fid);
+      await _db.from('family_members').delete().eq('family_id', fid);
+    }
+    await _db.from('documents').delete().eq('owner_id', uid);
+    await _db.from('password_items').delete().eq('owner_id', uid);
+    await _db.from('emergency_contacts').delete().eq('user_id', uid);
+    await _db.from('family_invitations').delete().eq('inviter_id', uid);
+    await _db.from('family_key_shares').delete().eq('user_id', uid);
+    await _db.from('family_members').delete().eq('user_id', uid);
+    await _db.from('families').delete().eq('owner_id', uid);
+    await _db.from('user_public_keys').delete().eq('user_id', uid);
+    await _db.from('recovery_metadata').delete().eq('user_id', uid);
+    await _db.from('wrapped_vault_keys').delete().eq('user_id', uid);
+    await _db.from('user_keys').delete().eq('user_id', uid);
+
+    try {
+      await _db.rpc('delete_my_account');
+      return true;
+    } catch (e) {
+      debugPrint('Account delete notice: $e');
+      return false;
+    }
   }
 }

@@ -11,6 +11,10 @@ class PasswordItem {
   final String passwordMac;
   final DateTime createdAt;
 
+  /// The group this password belongs to, or null for the Personal space.
+  final String? familyId;
+  final String ownerId;
+
   const PasswordItem({
     required this.id,
     required this.websiteTitle,
@@ -22,6 +26,8 @@ class PasswordItem {
     required this.passwordNonce,
     required this.passwordMac,
     required this.createdAt,
+    this.familyId,
+    this.ownerId = '',
   });
 
   String get strengthLabel {

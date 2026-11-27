@@ -32,7 +32,7 @@ class AnchorLogoHeader extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        // Brand Title in Otama Display (Appears exactly ONCE)
+        // Brand title (appears exactly once)
         Text(
           'ANCHOR',
           style: AnchorTypography.brandTitle.copyWith(

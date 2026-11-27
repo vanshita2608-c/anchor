@@ -30,7 +30,8 @@ void main() {
 
     final row = server.table('documents').single;
     expect(row['owner_id'], atharva.id);
-    expect(row['title'], 'Passport');
+    expect(row['title'], startsWith('enc1:'), reason: 'titles are encrypted too');
+    expect(row['title'], isNot(contains('Passport')));
     final meta = server.table('document_metadata').single;
     expect(meta['expiry_date'], '2027-02-14');
     expect(meta['encrypted_metadata_blob'], isNot(contains(_passportNumber)));
@@ -49,13 +50,14 @@ void main() {
       username: 'atharva@example.com',
       password: _secretPassword,
       category: 'OTT & Entertainment',
-      accessLevel: 'Only Me',
     );
 
     final row = server.table('password_items').single;
     expect(row['encrypted_password'], isNot(_secretPassword));
     expect(row['password_mac'], isNotNull);
     expect(row['access_level'], 'Only Me');
+    expect(row['website_title'], startsWith('enc1:'));
+    expect(row['username'], isNot(contains('atharva@example.com')));
     for (final request in server.requests) {
       expect(request.body.contains(_secretPassword), isFalse, reason: 'Plaintext password sent to ${request.url}');
     }
@@ -64,21 +66,65 @@ void main() {
     expect(items.single.websiteTitle, 'Netflix');
     expect(items.single.strengthLabel, 'Strong');
     expect(await repo.revealPassword(items.single), _secretPassword);
-    expect(await repo.countPasswords(), 1);
+  });
+
+  test('passwords can be edited, keeping the old password when none is given', () async {
+    final item = (await repo.fetchPasswords()).single;
+    await repo.updatePassword(item, websiteTitle: 'Netflix Family', username: 'family@example.com', category: 'OTT & Entertainment');
+    final edited = (await repo.fetchPasswords()).single;
+    expect(edited.websiteTitle, 'Netflix Family');
+    expect(edited.username, 'family@example.com');
+    expect(await repo.revealPassword(edited), _secretPassword);
+
+    await repo.updatePassword(edited, websiteTitle: 'Netflix Family', username: 'family@example.com', newPassword: 'n3w-P@ss', category: 'OTT & Entertainment');
+    expect(await repo.revealPassword((await repo.fetchPasswords()).single), 'n3w-P@ss');
+  });
+
+  test('documents can be edited, including clearing the expiry date', () async {
+    final doc = (await repo.fetchDocuments()).single;
+    await repo.updateDocument(doc, title: 'Passport (renewed)', category: 'Identity', holderName: 'Atharva S', idNumber: 'Z7654321', expiryDate: null);
+    final edited = (await repo.fetchDocuments()).single;
+    expect(edited.title, 'Passport (renewed)');
+    expect(edited.idNumber, 'Z7654321');
+    expect(edited.expiryDate, isNull);
   });
 
   test('emergency contacts are saved and loaded', () async {
     await repo.addEmergencyContact(name: 'Dr. Mehta', relationship: 'Family Doctor', phone: '+91 90000 22222');
 
-    expect(server.table('emergency_contacts').single['user_id'], atharva.id);
+    final row = server.table('emergency_contacts').single;
+    expect(row['user_id'], atharva.id);
+    expect(row.toString(), isNot(contains('Dr. Mehta')), reason: 'contact name encrypted');
+    expect(row.toString(), isNot(contains('90000')), reason: 'phone encrypted');
     final contacts = await repo.fetchEmergencyContacts();
     expect(contacts.single.name, 'Dr. Mehta');
     expect(contacts.single.phone, '+91 90000 22222');
+
+    await repo.updateEmergencyContact(contacts.single, name: 'Dr. Kavita Mehta', relationship: 'Doctor', phone: '+91 1');
+    expect((await repo.fetchEmergencyContacts()).single.name, 'Dr. Kavita Mehta');
+  });
+
+  test('rows saved before field encryption are upgraded in place', () async {
+    server.table('password_items').add({
+      'id': 'legacy-1', 'owner_id': atharva.id, 'family_id': null, 'website_title': 'Old Wi-Fi', 'username': 'router',
+      'encrypted_password': 'x', 'password_nonce': 'x', 'password_mac': 'x', 'category': 'Wi-Fi',
+      'created_at': '2025-01-01T00:00:00Z',
+    });
+    expect((await repo.fetchPasswords()).map((p) => p.websiteTitle), contains('Old Wi-Fi'), reason: 'legacy plaintext still readable');
+    expect(await repo.encryptLegacyFields(), 1);
+    final row = server.table('password_items').firstWhere((r) => r['id'] == 'legacy-1');
+    expect(row['website_title'], startsWith('enc1:'));
+    expect((await repo.fetchPasswords()).map((p) => p.websiteTitle), contains('Old Wi-Fi'));
+    expect(await repo.encryptLegacyFields(), 0, reason: 'runs once');
+    server.table('password_items').removeWhere((r) => r['id'] == 'legacy-1');
   });
 
   test('each save is recorded in the activity log, newest first', () async {
     final activity = await repo.fetchRecentActivity();
-    expect(activity.map((a) => a.action), ['EMERGENCY_CONTACT_ADDED', 'PASSWORD_ADDED', 'DOCUMENT_ADDED']);
+    final actions = (await repo.fetchRecentActivity(limit: 20)).map((a) => a.action).toList();
+    expect(actions.first, 'EMERGENCY_CONTACT_EDITED');
+    expect(actions, containsAll(['EMERGENCY_CONTACT_ADDED', 'PASSWORD_ADDED', 'PASSWORD_EDITED', 'DOCUMENT_ADDED', 'DOCUMENT_EDITED']));
+    expect(activity, hasLength(5));
   });
 
   test('saving is refused while the vault is locked', () async {
@@ -90,7 +136,6 @@ void main() {
       username: 'me',
       password: 'x',
       category: 'Accounts',
-      accessLevel: 'Only Me',
     ), throwsStateError);
     expect(server.table('password_items'), hasLength(1));
   });
@@ -99,6 +144,10 @@ void main() {
     await switchUserTo(otherUser);
     addTearDown(() => switchUserTo(atharva));
 
+    // Atharva's key stays in memory but is never handed to another account.
+    expect(KeyHierarchyManager().isVaultUnlocked, isFalse);
+    await expectLater(repo.fetchDocuments(), throwsStateError);
+    await KeyHierarchyManager().setupNewVault('vanshita-master-1');
     expect(await repo.fetchDocuments(), isEmpty);
     expect(await repo.fetchPasswords(), isEmpty);
     expect(await repo.fetchEmergencyContacts(), isEmpty);

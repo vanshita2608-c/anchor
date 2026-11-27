@@ -36,7 +36,7 @@ const otherUser = FakeUser(
 String sessionJsonFor(FakeUser user) {
   String b64(Map<String, dynamic> m) => base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
   final exp = DateTime.now().add(const Duration(days: 365)).millisecondsSinceEpoch ~/ 1000;
-  final jwt = '${b64({'alg': 'HS256', 'typ': 'JWT'})}.${b64({'sub': user.id, 'exp': exp, 'role': 'authenticated'})}.sig';
+  final jwt = '${b64({'alg': 'HS256', 'typ': 'JWT'})}.${b64({'sub': user.id, 'email': user.email, 'exp': exp, 'role': 'authenticated'})}.sig';
   return jsonEncode({
     'access_token': jwt,
     'token_type': 'bearer',

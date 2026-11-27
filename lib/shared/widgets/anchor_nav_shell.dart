@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+import '../../core/security/biometric_service.dart';
+import '../../core/security/key_hierarchy_manager.dart';
+import '../../core/services/session_bootstrap.dart';
+import '../../features/auth/master_password_screen.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import '../../features/dashboard/dashboard_screen.dart';
-import '../../features/documents/documents_screen.dart';
+import '../../features/vault/vault_tab_screen.dart';
 import '../../features/family/family_screen.dart';
 import '../../features/security/security_screen.dart';
 import '../../features/profile/profile_screen.dart';
@@ -14,12 +18,45 @@ class AnchorNavShell extends StatefulWidget {
   State<AnchorNavShell> createState() => _AnchorNavShellState();
 }
 
-class _AnchorNavShellState extends State<AnchorNavShell> {
+class _AnchorNavShellState extends State<AnchorNavShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    SessionBootstrap.run();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  /// Auto-lock: when the app goes to the background, the vault key is wiped
+  /// from memory and the lock screen replaces everything (so the app-switcher
+  /// snapshot doesn't show vault contents either).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.paused && state != AppLifecycleState.hidden) return;
+    _lockIfEnabled();
+  }
+
+  Future<void> _lockIfEnabled() async {
+    if (!KeyHierarchyManager().isVaultUnlocked) return;
+    if (!await BiometricService().isAutoLockEnabled()) return;
+    KeyHierarchyManager().lockVault();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const MasterPasswordScreen()),
+      (_) => false,
+    );
+  }
 
   final List<Widget> _screens = const [
     DashboardScreen(),
-    DocumentsScreen(),
+    VaultTabScreen(),
     FamilyScreen(),
     SecurityScreen(),
     ProfileScreen(),

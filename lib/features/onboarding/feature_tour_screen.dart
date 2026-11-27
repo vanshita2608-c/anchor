@@ -20,7 +20,11 @@ class TourStep {
 }
 
 class FeatureTourScreen extends StatefulWidget {
-  const FeatureTourScreen({Key? key}) : super(key: key);
+  /// Opened from Profile: finishing the tour just goes back instead of
+  /// starting vault setup again (which would rename the vault).
+  final bool isReplay;
+
+  const FeatureTourScreen({Key? key, this.isReplay = false}) : super(key: key);
 
   @override
   State<FeatureTourScreen> createState() => _FeatureTourScreenState();
@@ -122,6 +126,10 @@ class _FeatureTourScreenState extends State<FeatureTourScreen> {
   }
 
   void _completeTour() {
+    if (widget.isReplay) {
+      Navigator.of(context).pop();
+      return;
+    }
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(builder: (_) => const CreateVaultScreen()),
     );

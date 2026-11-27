@@ -3,6 +3,8 @@ import '../../core/services/current_user.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import '../../shared/widgets/anchor_logo_header.dart';
+import '../../core/services/group_service.dart';
+import '../../shared/widgets/anchor_nav_shell.dart';
 import 'add_family_members_screen.dart';
 
 class CreateVaultScreen extends StatefulWidget {
@@ -14,7 +16,7 @@ class CreateVaultScreen extends StatefulWidget {
 
 class _CreateVaultScreenState extends State<CreateVaultScreen> {
   final TextEditingController _vaultNameController = TextEditingController(text: CurrentUser.defaultVaultName);
-  final List<String> _suggestions = [CurrentUser.defaultVaultName, 'My Family', 'Home Vault', 'Our Family', 'Personal Vault'];
+  final List<String> _suggestions = [CurrentUser.defaultVaultName, 'My Family', 'Parents', 'Our Home', 'Siblings'];
 
   @override
   void dispose() {
@@ -22,14 +24,36 @@ class _CreateVaultScreenState extends State<CreateVaultScreen> {
     super.dispose();
   }
 
-  void _submitVault() {
-    final name = _vaultNameController.text.trim();
-    if (name.isEmpty) return;
+  bool _creating = false;
+  String? _error;
 
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => AddFamilyMembersScreen(vaultName: name),
-      ),
+  Future<void> _submitVault() async {
+    final name = _vaultNameController.text.trim();
+    if (name.isEmpty) {
+      setState(() => _error = 'Enter a name for your family group.');
+      return;
+    }
+    setState(() {
+      _creating = true;
+      _error = null;
+    });
+    try {
+      final id = await GroupService().createGroup(name);
+      GroupService().selectSpace(id);
+      if (!mounted) return;
+      Navigator.of(context).push(MaterialPageRoute(builder: (_) => AddFamilyMembersScreen(groupId: id)));
+    } catch (e) {
+      debugPrint('Create group notice: $e');
+      if (mounted) setState(() => _error = "Couldn't create the group. Check your connection and try again.");
+    } finally {
+      if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  void _skip() {
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const AnchorNavShell()),
+      (route) => false,
     );
   }
 
@@ -53,10 +77,11 @@ class _CreateVaultScreenState extends State<CreateVaultScreen> {
                       const AnchorLogoHeader(size: 85.0),
                       const SizedBox(height: 24),
 
-                      Text('Create Your Vault', style: AnchorTypography.displayMedium),
+                      Text('Create Your Family Group', style: AnchorTypography.displayMedium, textAlign: TextAlign.center),
                       const SizedBox(height: 8),
                       Text(
-                        'Give your family workspace a name. As the vault creator, you are assigned as the Owner with full security control.',
+                        'A group has its own encryption key for the documents and passwords you share. You are its Owner. '
+                        'Your Personal space always stays private.',
                         textAlign: TextAlign.center,
                         style: AnchorTypography.bodyMedium.copyWith(color: AnchorColors.textSecondary),
                       ),
@@ -105,8 +130,21 @@ class _CreateVaultScreenState extends State<CreateVaultScreen> {
                         width: double.infinity,
                         height: 52,
                         child: ElevatedButton(
-                          onPressed: _submitVault,
-                          child: Text('Create Vault & Add Members', style: AnchorTypography.buttonText),
+                          onPressed: _creating ? null : _submitVault,
+                          child: _creating
+                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : Text('Create Group & Add Members', style: AnchorTypography.buttonText),
+                        ),
+                      ),
+                      if (_error != null) ...[
+                        const SizedBox(height: 10),
+                        Text(_error!, textAlign: TextAlign.center, style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.alertCoral)),
+                      ],
+                      TextButton(
+                        onPressed: _creating ? null : _skip,
+                        child: Text(
+                          'Skip for now, use my Personal vault',
+                          style: AnchorTypography.bodyMedium.copyWith(color: AnchorColors.ceruleanTeal, fontWeight: FontWeight.w600),
                         ),
                       ),
                       const SizedBox(height: 16),

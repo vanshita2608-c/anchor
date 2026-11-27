@@ -7,7 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/app_config.dart';
 import '../security/key_hierarchy_manager.dart';
-import 'family_service.dart';
+import 'group_service.dart';
 
 /// Result object returned by [GoogleAuthService.signInWithGoogle].
 class GoogleAuthResult {
@@ -143,6 +143,6 @@ class GoogleAuthService {
     }
     await _supabase.auth.signOut();
     KeyHierarchyManager().lockVault();
-    FamilyService().reset();
+    GroupService().reset();
   }
 }

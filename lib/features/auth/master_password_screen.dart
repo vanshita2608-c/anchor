@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../core/security/biometric_service.dart';
 import '../../core/security/key_hierarchy_manager.dart';
 import '../../core/services/current_user.dart';
+import '../../core/services/vault_repository.dart';
 import '../../core/services/google_auth_service.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import '../../shared/widgets/anchor_logo_header.dart';
 import '../../shared/widgets/anchor_nav_shell.dart';
+import '../../shared/widgets/recovery_key_dialog.dart';
 import '../onboarding/welcome_screen.dart';
 import 'auth_screen.dart';
 
@@ -63,6 +66,17 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
   }
 
   Future<void> _attemptBiometricUnlock() async {
+    // After auto-lock this screen is built while the app is in the background,
+    // where Face ID can't be shown. Wait until the user comes back.
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      final resumed = Completer<void>();
+      final listener = AppLifecycleListener(onResume: () {
+        if (!resumed.isCompleted) resumed.complete();
+      });
+      await resumed.future;
+      listener.dispose();
+      if (!mounted) return;
+    }
     final enabled = await BiometricService().isBiometricsEnabled();
     if (!enabled) return;
 
@@ -75,6 +89,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
 
     if (authenticated) {
       final success = await KeyHierarchyManager().unlockWithSavedBiometrics();
+      if (success) VaultRepository().logEvent('VAULT_UNLOCKED_BIOMETRIC');
       if (success && mounted) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
@@ -95,8 +110,8 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
 
     if (_isFirstTime) {
       final confirm = _confirmController.text;
-      if (pwd.length < 6) {
-        setState(() => _errorMessage = 'Master Password should be at least 6 characters.');
+      if (pwd.length < 8) {
+        setState(() => _errorMessage = 'Master Password should be at least 8 characters.');
         return;
       }
       if (pwd != confirm) {
@@ -116,7 +131,9 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
         if (!mounted) return;
         setState(() => _isLoading = false);
 
-        await _showRecoveryKeyDialog(recoveryKey);
+        if (recoveryKey != null) {
+          await showRecoveryKeyDialog(context, recoveryKey);
+        }
       } else {
         final success = await KeyHierarchyManager().unlockVault(pwd);
         if (!success) {
@@ -128,6 +145,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
           }
           return;
         }
+        VaultRepository().logEvent('VAULT_UNLOCKED');
       }
 
       if (!mounted) return;
@@ -165,53 +183,124 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
     }
   }
 
-  Future<void> _showRecoveryKeyDialog(String recoveryKey) async {
-    return showDialog(
+  /// Forgotten master password: the recovery key unwraps the vault key and a new password is set.
+  Future<void> _showRecoverySheet() async {
+    final keyCtrl = TextEditingController();
+    final pwdCtrl = TextEditingController();
+    final confirmCtrl = TextEditingController();
+    String? error;
+    bool working = false;
+
+    final recovered = await showModalBottomSheet<bool>(
       context: context,
-      barrierDismissible: false,
-      builder: (context) {
-        return AlertDialog(
-          backgroundColor: AnchorColors.cardCreamElevated,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: AnchorColors.borderSand)),
-          title: Text('Vault Recovery Key', style: AnchorTypography.headlineMedium),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Save this 16-character recovery key in a safe offline location. If you lose your master password, Anchor cannot decrypt your vault without it.',
-                style: AnchorTypography.bodySmall,
-              ),
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: AnchorColors.creamBox,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: AnchorColors.borderSand),
-                ),
-                child: SelectableText(
-                  recoveryKey,
-                  textAlign: TextAlign.center,
-                  style: AnchorTypography.titleMedium.copyWith(
-                    color: AnchorColors.primaryNavy,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 1.5,
+      isScrollControlled: true,
+      backgroundColor: AnchorColors.cardCreamElevated,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          Future<void> submit() async {
+            final pwd = pwdCtrl.text;
+            if (keyCtrl.text.trim().isEmpty) {
+              setSheet(() => error = 'Enter your recovery key.');
+              return;
+            }
+            if (pwd.length < 8) {
+              setSheet(() => error = 'The new master password must be at least 8 characters.');
+              return;
+            }
+            if (pwd != confirmCtrl.text) {
+              setSheet(() => error = 'Passwords do not match.');
+              return;
+            }
+            setSheet(() {
+              working = true;
+              error = null;
+            });
+            try {
+              final ok = await KeyHierarchyManager().recoverWithKey(keyCtrl.text, pwd);
+              if (ok) {
+                if (ctx.mounted) Navigator.pop(ctx, true);
+                return;
+              }
+              setSheet(() {
+                working = false;
+                error = "That recovery key doesn't match this account.";
+              });
+            } catch (e) {
+              debugPrint('Recovery notice: $e');
+              setSheet(() {
+                working = false;
+                error = "Couldn't reach Anchor servers. Check your connection and try again.";
+              });
+            }
+          }
+
+          return Padding(
+            padding: EdgeInsets.fromLTRB(24, 24, 24, MediaQuery.of(ctx).viewInsets.bottom + 24),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Recover Your Vault', style: AnchorTypography.headlineMedium),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Enter the recovery key you saved when you created your vault, then choose a new master password.',
+                    style: AnchorTypography.bodySmall,
                   ),
-                ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    key: const ValueKey('recovery-key-field'),
+                    controller: keyCtrl,
+                    textCapitalization: TextCapitalization.characters,
+                    autocorrect: false,
+                    style: AnchorTypography.bodyLarge,
+                    decoration: const InputDecoration(labelText: 'Recovery Key', prefixIcon: Icon(Icons.vpn_key_outlined)),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: pwdCtrl,
+                    obscureText: true,
+                    style: AnchorTypography.bodyLarge,
+                    decoration: const InputDecoration(labelText: 'New Master Password', prefixIcon: Icon(Icons.lock_outline)),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: confirmCtrl,
+                    obscureText: true,
+                    style: AnchorTypography.bodyLarge,
+                    decoration: const InputDecoration(labelText: 'Confirm New Password', prefixIcon: Icon(Icons.lock_reset_outlined)),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 12),
+                    Text(error!, style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.alertCoral)),
+                  ],
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 50,
+                    child: ElevatedButton(
+                      onPressed: working ? null : submit,
+                      child: working
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          : Text('Recover & Unlock', style: AnchorTypography.buttonText),
+                    ),
+                  ),
+                ],
               ),
-            ],
-          ),
-          actions: [
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context),
-              child: Text('I Have Saved It', style: AnchorTypography.buttonText),
             ),
-          ],
-        );
-      },
+          );
+        },
+      ),
     );
+
+    if (recovered == true) VaultRepository().logEvent('VAULT_RECOVERED');
+    if (recovered == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vault recovered. Your new master password is set.'), backgroundColor: AnchorColors.primaryNavy),
+      );
+      Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const AnchorNavShell()));
+    }
   }
 
   @override
@@ -357,25 +446,17 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
 
                 const SizedBox(height: 16),
 
-                TextButton(
-                  onPressed: () {
-                    setState(() {
-                      _isFirstTime = !_isFirstTime;
-                      _errorMessage = null;
-                      _passwordController.clear();
-                      _confirmController.clear();
-                    });
-                  },
-                  child: Text(
-                    _isFirstTime
-                        ? 'Already have a vault? Unlock Vault'
-                        : 'Forgot password? Create New Vault',
-                    style: AnchorTypography.bodyMedium.copyWith(
-                      color: AnchorColors.ceruleanTeal,
-                      decoration: TextDecoration.underline,
+                if (!_isFirstTime)
+                  TextButton(
+                    onPressed: _showRecoverySheet,
+                    child: Text(
+                      'Forgot master password? Use recovery key',
+                      style: AnchorTypography.bodyMedium.copyWith(
+                        color: AnchorColors.ceruleanTeal,
+                        decoration: TextDecoration.underline,
+                      ),
                     ),
                   ),
-                ),
 
                 const SizedBox(height: 16),
 

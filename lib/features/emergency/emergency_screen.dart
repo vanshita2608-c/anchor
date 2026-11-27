@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../../core/services/current_user.dart';
 import 'package:flutter/material.dart';
 import '../../core/models/emergency_contact.dart';
 import '../../core/services/vault_repository.dart';
@@ -22,10 +26,79 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
   bool _isLoading = true;
   String? _loadError;
 
+  static const _storage = FlutterSecureStorage();
+  String get _prefsKey => 'anchor_legacy_prefs_${CurrentUser.id}';
+
   @override
   void initState() {
     super.initState();
     _loadContacts();
+    _loadLegacyPrefs();
+  }
+
+  Future<void> _loadLegacyPrefs() async {
+    final raw = await _storage.read(key: _prefsKey);
+    if (raw == null || !mounted) return;
+    final prefs = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    setState(() {
+      _shareInsuranceInEmergency = prefs['insurance'] as bool? ?? _shareInsuranceInEmergency;
+      _sharePropertyDocsInEmergency = prefs['property'] as bool? ?? _sharePropertyDocsInEmergency;
+      _shareFamilyOttPasswords = prefs['ott'] as bool? ?? _shareFamilyOttPasswords;
+      _sharePersonalBankAccounts = prefs['bank'] as bool? ?? _sharePersonalBankAccounts;
+    });
+  }
+
+  void _setPref(VoidCallback change) {
+    setState(change);
+    _storage.write(
+      key: _prefsKey,
+      value: jsonEncode({
+        'insurance': _shareInsuranceInEmergency,
+        'property': _sharePropertyDocsInEmergency,
+        'ott': _shareFamilyOttPasswords,
+        'bank': _sharePersonalBankAccounts,
+      }),
+    );
+  }
+
+  Future<void> _call(EmergencyContact c) async {
+    final number = c.phone.replaceAll(RegExp(r'[^0-9+]'), '');
+    final uri = Uri(scheme: 'tel', path: number);
+    if (number.isEmpty || !await launchUrl(uri)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(number.isEmpty ? 'No phone number saved for ${c.name}.' : "This device can't make phone calls."),
+          backgroundColor: AnchorColors.alertCoral,
+        ),
+      );
+    }
+  }
+
+  Future<void> _removeContact(EmergencyContact c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnchorColors.cardCreamElevated,
+        title: Text('Remove ${c.name}?', style: AnchorTypography.headlineMedium),
+        content: Text('They will no longer be one of your emergency contacts.', style: AnchorTypography.bodySmall),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Remove', style: AnchorTypography.buttonText),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await _repo.deleteEmergencyContact(c);
+      await _loadContacts();
+    } catch (e) {
+      debugPrint('Remove contact notice: $e');
+    }
   }
 
   Future<void> _loadContacts() async {
@@ -44,10 +117,10 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
     }
   }
 
-  void _showAddContactDialog() {
-    final nameCtrl = TextEditingController();
-    final relCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
+  void _showAddContactDialog({EmergencyContact? existing}) {
+    final nameCtrl = TextEditingController(text: existing?.name);
+    final relCtrl = TextEditingController(text: existing?.relationship);
+    final phoneCtrl = TextEditingController(text: existing?.phone);
     bool saving = false;
     String? formError;
 
@@ -58,7 +131,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
           builder: (ctx, setDialogState) => AlertDialog(
             backgroundColor: AnchorColors.cardCreamElevated,
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20), side: const BorderSide(color: AnchorColors.borderSand)),
-          title: Text('Add Emergency Contact', style: AnchorTypography.headlineMedium),
+          title: Text(existing == null ? 'Add Emergency Contact' : 'Edit Contact', style: AnchorTypography.headlineMedium),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -88,11 +161,21 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                         formError = null;
                       });
                       try {
-                        await _repo.addEmergencyContact(
-                          name: nameCtrl.text.trim(),
-                          relationship: relCtrl.text.trim().isNotEmpty ? relCtrl.text.trim() : 'Emergency Contact',
-                          phone: phoneCtrl.text.trim(),
-                        );
+                        final relationship = relCtrl.text.trim().isNotEmpty ? relCtrl.text.trim() : 'Emergency Contact';
+                        if (existing == null) {
+                          await _repo.addEmergencyContact(
+                            name: nameCtrl.text.trim(),
+                            relationship: relationship,
+                            phone: phoneCtrl.text.trim(),
+                          );
+                        } else {
+                          await _repo.updateEmergencyContact(
+                            existing,
+                            name: nameCtrl.text.trim(),
+                            relationship: relationship,
+                            phone: phoneCtrl.text.trim(),
+                          );
+                        }
                         if (ctx.mounted) Navigator.pop(ctx);
                         await _loadContacts();
                       } catch (e) {
@@ -105,7 +188,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                     },
               child: saving
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : Text('Save Contact', style: AnchorTypography.buttonText),
+                  : Text(existing == null ? 'Save Contact' : 'Save Changes', style: AnchorTypography.buttonText),
             ),
           ],
           ),
@@ -191,7 +274,10 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
               ),
 
             ..._emergencyContacts.map((c) {
-              return Container(
+              return GestureDetector(
+                key: ValueKey('contact-${c.id}'),
+                onTap: () => _showAddContactDialog(existing: c),
+                child: Container(
                 margin: const EdgeInsets.only(bottom: 10),
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -225,10 +311,19 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                         ],
                       ),
                     ),
-                    const Icon(Icons.call, color: AnchorColors.statusMint, size: 20),
+                    IconButton(
+                      tooltip: 'Call ${c.name}',
+                      icon: const Icon(Icons.call, color: AnchorColors.statusMint, size: 20),
+                      onPressed: () => _call(c),
+                    ),
+                    IconButton(
+                      tooltip: 'Remove',
+                      icon: const Icon(Icons.close, color: AnchorColors.textMuted, size: 18),
+                      onPressed: () => _removeContact(c),
+                    ),
                   ],
                 ),
-              );
+              ));
             }).toList(),
 
             const SizedBox(height: 24),
@@ -257,7 +352,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                       title: Text('Share Health & Insurance Documents', style: AnchorTypography.titleSmall),
                       subtitle: Text('Allows emergency access to health policies & medical records', style: AnchorTypography.bodySmall),
                       value: _shareInsuranceInEmergency,
-                      onChanged: (val) => setState(() => _shareInsuranceInEmergency = val),
+                      onChanged: (val) => _setPref(() => _shareInsuranceInEmergency = val),
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
@@ -265,7 +360,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                       title: Text('Share Property Deeds & Agreements', style: AnchorTypography.titleSmall),
                       subtitle: Text('Grants legacy access to legal real estate deeds', style: AnchorTypography.bodySmall),
                       value: _sharePropertyDocsInEmergency,
-                      onChanged: (val) => setState(() => _sharePropertyDocsInEmergency = val),
+                      onChanged: (val) => _setPref(() => _sharePropertyDocsInEmergency = val),
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
@@ -273,7 +368,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                       title: Text('Share Family OTT & Utility Credentials', style: AnchorTypography.titleSmall),
                       subtitle: Text('Shares family logins (Netflix, Wi-Fi, Prime)', style: AnchorTypography.bodySmall),
                       value: _shareFamilyOttPasswords,
-                      onChanged: (val) => setState(() => _shareFamilyOttPasswords = val),
+                      onChanged: (val) => _setPref(() => _shareFamilyOttPasswords = val),
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
@@ -281,7 +376,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                       title: Text('Share Personal Banking Credentials', style: AnchorTypography.titleSmall),
                       subtitle: Text('Strictly restricted unless verified by 2 legal admins', style: AnchorTypography.bodySmall),
                       value: _sharePersonalBankAccounts,
-                      onChanged: (val) => setState(() => _sharePersonalBankAccounts = val),
+                      onChanged: (val) => _setPref(() => _sharePersonalBankAccounts = val),
                     ),
                   ],
                 ),

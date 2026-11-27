@@ -1,10 +1,15 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
+import '../../core/security/key_hierarchy_manager.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:file_picker/file_picker.dart';
 import '../../core/models/document_item.dart';
 import '../../core/services/current_user.dart';
 import '../../core/services/document_ai_service.dart';
+import '../../core/services/group_service.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
@@ -25,6 +30,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
   final VaultRepository _repo = VaultRepository();
   String _selectedCategory = 'All';
   bool _isAnalyzing = false;
+  bool _isDecrypting = false;
 
   final List<String> _categories = [
     'All',
@@ -45,6 +51,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     _loadDocuments();
     // The Vault tab stays alive in the nav shell; refresh when documents are added elsewhere.
     _repo.addListener(_loadDocuments);
+    GroupService().addListener(_loadDocuments);
     if (widget.initialScan) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _triggerAiOcrScan(ImageSource.camera);
@@ -55,11 +62,12 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
   @override
   void dispose() {
     _repo.removeListener(_loadDocuments);
+    GroupService().removeListener(_loadDocuments);
     super.dispose();
   }
 
   Future<void> _loadDocuments() async {
-    if (!mounted) return;
+    if (!mounted || !KeyHierarchyManager().isVaultUnlocked) return;
     setState(() {
       _isLoading = true;
       _loadError = null;
@@ -67,6 +75,13 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     try {
       final docs = await _repo.fetchDocuments();
       if (mounted) setState(() => _documents = docs);
+    } on GroupKeyUnavailableException catch (e) {
+      if (mounted) {
+        setState(() {
+          _documents = [];
+          _loadError = '$e An owner or admin needs to grant it.';
+        });
+      }
     } catch (e) {
       debugPrint('Load documents notice: $e');
       if (mounted) setState(() => _loadError = "Couldn't load your documents.");
@@ -75,66 +90,114 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     }
   }
 
+  /// Viewers, and members still waiting for access, can't add to a group.
+  bool _canAdd() {
+    final groups = GroupService();
+    if (groups.canAddToCurrentSpace) return true;
+    _showScanError(groups.currentGroup?.hasKey == false
+        ? 'Waiting for access to ${groups.currentSpaceName}.'
+        : 'Your role in ${groups.currentSpaceName} can only view items.');
+    return false;
+  }
+
   Future<void> _triggerAiOcrScan([ImageSource source = ImageSource.gallery]) async {
+    if (!_canAdd()) return;
+    final String? path;
     try {
-      final picker = ImagePicker();
-      final XFile? pickedFile = await picker.pickImage(
-        source: source,
-        imageQuality: 85,
-      );
-
-      if (pickedFile == null) return;
-
-      setState(() => _isAnalyzing = true);
-
-      // Analyze document image via Gemini AI / OCR Service
-      final result = await DocumentAiService.instance.analyzeDocument(
-        imagePath: pickedFile.path,
-      );
-
-      setState(() => _isAnalyzing = false);
-
-      if (!mounted) return;
-      _showAiReviewDialog(result, pickedFile.path);
-    } catch (e) {
-      setState(() => _isAnalyzing = false);
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Scan failed: $e'), backgroundColor: AnchorColors.alertCoral),
-      );
+      final pickedFile = await ImagePicker().pickImage(source: source, imageQuality: 85);
+      path = pickedFile?.path;
+    } on PlatformException catch (e) {
+      debugPrint('Image picker notice: ${e.code} ${e.message}');
+      // No camera (e.g. the iOS Simulator): let the user pick a photo instead.
+      if (source == ImageSource.camera && e.code == 'no_available_camera') {
+        return _triggerAiOcrScan(ImageSource.gallery);
+      }
+      final denied = e.code == 'camera_access_denied' || e.code == 'photo_access_denied';
+      _showScanError(denied
+          ? 'Anchor needs permission for this. Allow it in iPhone Settings > Anchor.'
+          : "Couldn't open the ${source == ImageSource.camera ? 'camera' : 'photo gallery'}.");
+      return;
     }
+    if (path != null) await _analyzeAndReview(path);
   }
 
   Future<void> _triggerFilePicker() async {
+    if (!_canAdd()) return;
+    final String? path;
     try {
       final fileResult = await FilePicker.platform.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['jpg', 'png', 'jpeg', 'pdf'],
       );
+      path = fileResult?.files.single.path;
+    } on PlatformException catch (e) {
+      debugPrint('File picker notice: ${e.code} ${e.message}');
+      _showScanError("Couldn't open your files.");
+      return;
+    }
+    if (path != null) await _analyzeAndReview(path);
+  }
 
-      if (fileResult == null || fileResult.files.single.path == null) return;
-      final path = fileResult.files.single.path!;
-
-      setState(() => _isAnalyzing = true);
-
-      final result = await DocumentAiService.instance.analyzeDocument(
-        imagePath: path,
-      );
-
-      setState(() => _isAnalyzing = false);
-
-      if (!mounted) return;
-      _showAiReviewDialog(result, path);
+  /// Runs the AI scan. If it fails, explains why and opens the manual form so
+  /// the user can still add the document.
+  Future<void> _analyzeAndReview(String path) async {
+    if (!mounted) return;
+    final Uint8List bytes;
+    try {
+      bytes = await File(path).readAsBytes();
     } catch (e) {
-      setState(() => _isAnalyzing = false);
+      _showScanError("Couldn't read that file. Please try another one.");
+      return;
+    }
+    if (bytes.length > _maxFileBytes) {
+      _showScanError('That file is larger than 50 MB. Please choose a smaller one.');
+      return;
+    }
+    final file = _PickedFile(bytes, mimeTypeFor(path));
+    setState(() => _isAnalyzing = true);
+    try {
+      final result = await DocumentAiService.instance.analyzeDocument(imageBytes: bytes, mimeType: file.mimeType);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('File upload error: $e'), backgroundColor: AnchorColors.alertCoral),
-      );
+      setState(() => _isAnalyzing = false);
+      _showAiReviewDialog(result, file);
+    } catch (e) {
+      debugPrint('Document scan notice: $e');
+      if (!mounted) return;
+      setState(() => _isAnalyzing = false);
+      _showScanError(e is DocumentAiException ? e.message : "Couldn't scan this document.");
+      _showDocumentForm(fromScan: true, file: file);
     }
   }
 
-  void _showAiReviewDialog(DocumentAiResult aiResult, String fileSourcePath) {
+  static const int _maxFileBytes = 50 * 1024 * 1024;
+
+  static String mimeTypeFor(String path) {
+    final lower = path.toLowerCase();
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.png')) return 'image/png';
+    return 'image/jpeg';
+  }
+
+  void _afterSave(bool fileSaved, {bool hadFile = true}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(!hadFile || fileSaved
+            ? 'Document encrypted & saved to Vault!'
+            : "Details saved, but the original file couldn't be uploaded."),
+        backgroundColor: !hadFile || fileSaved ? AnchorColors.primaryNavy : AnchorColors.alertCoral,
+      ),
+    );
+  }
+
+  void _showScanError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), backgroundColor: AnchorColors.alertCoral),
+    );
+  }
+
+  void _showAiReviewDialog(DocumentAiResult aiResult, _PickedFile file) {
     final titleCtrl = TextEditingController(text: aiResult.title);
     final holderCtrl = TextEditingController(text: aiResult.holderName);
     final numberCtrl = TextEditingController(text: aiResult.documentNumber);
@@ -271,36 +334,33 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   onPressed: saving
                       ? null
                       : () async {
-                          setModalState(() => saving = true);
                           DateTime? parsedExpiry;
-                          if (expiryCtrl.text.trim().isNotEmpty && expiryCtrl.text.trim() != 'N/A') {
-                            parsedExpiry = DateTime.tryParse(expiryCtrl.text.trim());
+                          final expiryText = expiryCtrl.text.trim();
+                          if (expiryText.isNotEmpty && expiryText != 'N/A') {
+                            parsedExpiry = parseDocumentDate(expiryText);
+                            if (parsedExpiry == null) {
+                              _showScanError('Enter the expiry date like 20 Nov 2026.');
+                              return;
+                            }
                           }
+                          setModalState(() => saving = true);
                           try {
-                            await _repo.addDocument(
+                            final fileSaved = await _repo.addDocument(
                               title: titleCtrl.text.trim().isNotEmpty ? titleCtrl.text.trim() : 'Scanned Document',
                               category: selectedCategory,
                               holderName: holderCtrl.text.trim(),
                               idNumber: numberCtrl.text.trim(),
                               expiryDate: parsedExpiry,
+                              fileBytes: file.bytes,
+                              mimeType: file.mimeType,
                             );
                             if (ctx.mounted) Navigator.pop(ctx);
                             await _loadDocuments();
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Document encrypted & saved to Vault!'),
-                                  backgroundColor: AnchorColors.primaryNavy,
-                                ),
-                              );
-                            }
+                            _afterSave(fileSaved);
                           } catch (e) {
+                            debugPrint('Save scanned document notice: $e');
                             setModalState(() => saving = false);
-                            if (mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(content: Text('Failed to save document: $e'), backgroundColor: AnchorColors.alertCoral),
-                              );
-                            }
+                            _showScanError("Couldn't save the document. Please try again.");
                           }
                         },
                   child: saving
@@ -316,6 +376,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
   }
 
   void _showAddDocumentSheet() {
+    if (!_canAdd()) return;
     showModalBottomSheet(
       context: context,
       shape: const RoundedRectangleBorder(
@@ -398,12 +459,16 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
     );
   }
 
-  void _showDocumentForm({required bool fromScan}) {
-    final titleCtrl = TextEditingController();
-    final nameCtrl = TextEditingController(text: CurrentUser.displayName);
-    final idCtrl = TextEditingController();
-    String category = _selectedCategory == 'All' ? 'Identity' : _selectedCategory;
-    DateTime? expiry;
+  void _showDocumentForm({required bool fromScan, _PickedFile? file, DocumentItem? existing}) {
+    final groups = GroupService();
+    final titleCtrl = TextEditingController(text: existing?.title);
+    final nameCtrl = TextEditingController(text: existing?.holderName ?? CurrentUser.displayName);
+    final idCtrl = TextEditingController(text: existing?.idNumber);
+    String category = existing != null && _categories.contains(existing.category)
+        ? existing.category
+        : (_selectedCategory == 'All' ? 'Identity' : _selectedCategory);
+    DateTime? expiry = existing?.expiryDate;
+    String? space = existing?.familyId ?? groups.currentSpaceId;
     bool saving = false;
     String? formError;
 
@@ -422,15 +487,43 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                 formError = null;
               });
               try {
-                await _repo.addDocument(
+                if (existing != null) {
+                  await _repo.updateDocument(
+                    existing,
+                    title: titleCtrl.text.trim(),
+                    category: category,
+                    holderName: nameCtrl.text.trim(),
+                    idNumber: idCtrl.text.trim(),
+                    expiryDate: expiry,
+                    moveToSpace: space,
+                    move: true,
+                  );
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  await _loadDocuments();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text(space != groups.currentSpaceId
+                          ? 'Moved to ${groups.groupById(space)?.name ?? 'Personal'}'
+                          : 'Changes saved'),
+                      backgroundColor: AnchorColors.primaryNavy,
+                    ));
+                  }
+                  return;
+                }
+                final fileSaved = await _repo.addDocument(
                   title: titleCtrl.text.trim(),
                   category: category,
                   holderName: nameCtrl.text.trim(),
                   idNumber: idCtrl.text.trim(),
                   expiryDate: expiry,
+                  fileBytes: file?.bytes,
+                  mimeType: file?.mimeType,
+                  spaceId: space,
+                  currentSpace: false,
                 );
                 if (ctx.mounted) Navigator.pop(ctx);
                 await _loadDocuments();
+                _afterSave(fileSaved, hadFile: file != null);
               } catch (e) {
                 debugPrint('Save document notice: $e');
                 setDialogState(() {
@@ -450,7 +543,12 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                 children: [
                   Icon(fromScan ? Icons.document_scanner : Icons.note_add_outlined, color: AnchorColors.statusMint),
                   const SizedBox(width: 10),
-                  Text(fromScan ? 'Scan Document' : 'Add New Document', style: AnchorTypography.headlineMedium),
+                  Flexible(
+                    child: Text(
+                      existing != null ? 'Edit Document' : (fromScan ? 'Scan Document' : 'Add New Document'),
+                      style: AnchorTypography.headlineMedium,
+                    ),
+                  ),
                 ],
               ),
               content: SingleChildScrollView(
@@ -505,6 +603,22 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                         style: AnchorTypography.bodyMedium,
                       ),
                     ),
+                    if (expiry != null)
+                      TextButton(
+                        onPressed: () => setDialogState(() => expiry = null),
+                        child: Text('Clear expiry date', style: AnchorTypography.bodySmall),
+                      ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String?>(
+                      key: const ValueKey('document-space'),
+                      initialValue: space,
+                      decoration: const InputDecoration(labelText: 'Space'),
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('Personal (only me)')),
+                        for (final g in groups.writableGroups) DropdownMenuItem<String?>(value: g.id, child: Text(g.name)),
+                      ],
+                      onChanged: (val) => setDialogState(() => space = val),
+                    ),
                     if (formError != null) ...[
                       const SizedBox(height: 12),
                       Text(formError!, style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.alertCoral)),
@@ -521,7 +635,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                   onPressed: saving ? null : save,
                   child: saving
                       ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : Text('Save to Vault', style: AnchorTypography.buttonText),
+                      : Text(existing != null ? 'Save Changes' : 'Save to Vault', style: AnchorTypography.buttonText),
                 ),
               ],
             );
@@ -581,31 +695,149 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                 doc.expiryDate != null ? _formatDate(doc.expiryDate!) : 'N/A',
               ),
               const SizedBox(height: 24),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      icon: const Icon(Icons.lock_outline, color: AnchorColors.primaryNavy),
-                      label: Text('Decrypt File', style: AnchorTypography.bodyMedium),
-                      onPressed: () => Navigator.pop(ctx),
+              if (doc.hasFile)
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.lock_open_outlined, color: AnchorColors.primaryNavy),
+                        label: Text('Decrypt File', style: AnchorTypography.bodyMedium),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _openFile(doc);
+                        },
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.primaryNavy),
-                      icon: const Icon(Icons.share_outlined, color: Colors.white),
-                      label: Text('Secure Share', style: AnchorTypography.buttonText),
-                      onPressed: () => Navigator.pop(ctx),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.primaryNavy),
+                        icon: const Icon(Icons.share_outlined, color: Colors.white),
+                        label: Text('Share', style: AnchorTypography.buttonText),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _shareFile(doc);
+                        },
+                      ),
                     ),
+                  ],
+                )
+              else
+                Text(
+                  'Only the details were saved for this document, not the original file.',
+                  style: AnchorTypography.bodySmall,
+                ),
+              const SizedBox(height: 8),
+              if (GroupService().canEditSpace(doc.familyId))
+                Center(
+                  child: TextButton.icon(
+                    icon: const Icon(Icons.edit_outlined, color: AnchorColors.primaryNavy),
+                    label: Text('Edit Document', style: AnchorTypography.bodyMedium),
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _showDocumentForm(fromScan: false, existing: doc);
+                    },
                   ),
-                ],
+                ),
+              Center(
+                child: TextButton.icon(
+                  icon: const Icon(Icons.delete_outline, color: AnchorColors.alertCoral),
+                  label: Text('Delete Document', style: AnchorTypography.bodyMedium.copyWith(color: AnchorColors.alertCoral)),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _confirmDelete(doc);
+                  },
+                ),
               ),
             ],
           ),
         );
       },
     );
+  }
+
+  Future<Uint8List?> _decrypt(DocumentItem doc) async {
+    setState(() => _isDecrypting = true);
+    try {
+      return await _repo.downloadDocumentFile(doc);
+    } catch (e) {
+      debugPrint('Decrypt file notice: $e');
+      _showScanError("Couldn't download or decrypt this file.");
+      return null;
+    } finally {
+      if (mounted) setState(() => _isDecrypting = false);
+    }
+  }
+
+  Future<void> _openFile(DocumentItem doc) async {
+    final bytes = await _decrypt(doc);
+    if (bytes == null || !mounted) return;
+    if ((doc.mimeType ?? '').startsWith('image/')) {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => _DecryptedImageViewer(title: doc.title, bytes: bytes)));
+    } else {
+      await _shareBytes(doc, bytes);
+    }
+  }
+
+  Future<void> _shareFile(DocumentItem doc) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnchorColors.cardCreamElevated,
+        title: Text('Share a decrypted copy?', style: AnchorTypography.headlineMedium),
+        content: Text(
+          'The file will leave your encrypted vault. Whoever receives it can read it.',
+          style: AnchorTypography.bodySmall,
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Share', style: AnchorTypography.buttonText)),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final bytes = await _decrypt(doc);
+    if (bytes != null) await _shareBytes(doc, bytes);
+  }
+
+  /// Writes the decrypted file to a temp file only for the share sheet, then deletes it.
+  Future<void> _shareBytes(DocumentItem doc, Uint8List bytes) async {
+    final ext = switch (doc.mimeType) { 'application/pdf' => 'pdf', 'image/png' => 'png', _ => 'jpg' };
+    final safeName = doc.title.replaceAll(RegExp(r'[^A-Za-z0-9 _-]'), '').trim();
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/${safeName.isEmpty ? 'document' : safeName}.$ext');
+    await file.writeAsBytes(bytes, flush: true);
+    try {
+      await Share.shareXFiles([XFile(file.path, mimeType: doc.mimeType)]);
+    } finally {
+      if (await file.exists()) await file.delete();
+    }
+  }
+
+  Future<void> _confirmDelete(DocumentItem doc) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnchorColors.cardCreamElevated,
+        title: Text('Delete "${doc.title}"?', style: AnchorTypography.headlineMedium),
+        content: Text('The details and the encrypted file are removed permanently.', style: AnchorTypography.bodySmall),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Delete', style: AnchorTypography.buttonText),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await _repo.deleteDocument(doc);
+    } catch (e) {
+      debugPrint('Delete document notice: $e');
+      _showScanError("Couldn't delete this document. Please try again.");
+    }
   }
 
   Widget _buildDetailRow(IconData icon, String label, String value) {
@@ -725,7 +957,15 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(doc.title, style: AnchorTypography.titleSmall),
+                        Row(
+                          children: [
+                            Flexible(child: Text(doc.title, style: AnchorTypography.titleSmall)),
+                            if (doc.hasFile) ...[
+                              const SizedBox(width: 6),
+                              const Icon(Icons.attach_file, size: 14, color: AnchorColors.textMuted),
+                            ],
+                          ],
+                        ),
                         if (doc.holderName.isNotEmpty) Text(doc.holderName, style: AnchorTypography.bodySmall),
                         const SizedBox(height: 2),
                         Text(details, style: AnchorTypography.bodySmall),
@@ -808,6 +1048,12 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
             ],
           ),
 
+          if (_isDecrypting)
+            Container(
+              color: Colors.black.withOpacity(0.4),
+              child: const Center(child: CircularProgressIndicator(color: Colors.white)),
+            ),
+
           // Fullscreen AI Processing Loading Overlay
           if (_isAnalyzing)
             Container(
@@ -843,10 +1089,39 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: null, // both live in the Vault tab at once
         backgroundColor: AnchorColors.primaryNavy,
         onPressed: () => _triggerAiOcrScan(ImageSource.camera),
         icon: const Icon(Icons.center_focus_strong, color: Colors.white),
         label: Text('AI OCR Scan', style: AnchorTypography.buttonText),
+      ),
+    );
+  }
+}
+
+class _PickedFile {
+  final Uint8List bytes;
+  final String mimeType;
+  const _PickedFile(this.bytes, this.mimeType);
+}
+
+/// Shows a decrypted image from memory only; nothing is written to disk.
+class _DecryptedImageViewer extends StatelessWidget {
+  final String title;
+  final Uint8List bytes;
+  const _DecryptedImageViewer({required this.title, required this.bytes});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(title, style: AnchorTypography.titleMedium.copyWith(color: Colors.white)),
+      ),
+      body: Center(
+        child: InteractiveViewer(maxScale: 5, child: Image.memory(bytes)),
       ),
     );
   }

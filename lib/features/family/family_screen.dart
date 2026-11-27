@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
-import '../../core/services/family_service.dart';
+import '../../core/services/group_service.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
-import '../vault_setup/add_family_members_screen.dart';
+import '../../shared/widgets/invite_card.dart';
+import '../../shared/widgets/space_switcher.dart';
+import 'group_detail_screen.dart';
 
+/// Family tab: invitations for the user, the groups they're in, and creating new ones.
 class FamilyScreen extends StatefulWidget {
   const FamilyScreen({super.key});
 
@@ -12,153 +15,163 @@ class FamilyScreen extends StatefulWidget {
 }
 
 class _FamilyScreenState extends State<FamilyScreen> {
-  final FamilyService _familyService = FamilyService();
+  final GroupService _groups = GroupService();
+  String? _loadError;
 
   @override
   void initState() {
     super.initState();
-    _familyService.initializeOwner();
-    _familyService.load().catchError((Object e) {
-      debugPrint('Family load notice: $e');
-    });
+    if (!_groups.isLoaded) _reload();
+  }
+
+  Future<void> _reload() async {
+    try {
+      await _groups.load();
+      if (mounted) setState(() => _loadError = null);
+    } catch (e) {
+      debugPrint('Group load notice: $e');
+      if (mounted) setState(() => _loadError = "Couldn't load your groups. Pull down to try again.");
+    }
+  }
+
+  Future<void> _createGroup() async {
+    final id = await showCreateGroupDialog(context);
+    if (id != null && mounted) {
+      Navigator.push(context, MaterialPageRoute(builder: (_) => GroupDetailScreen(groupId: id)));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _familyService,
+      listenable: _groups,
       builder: (context, _) {
-        final members = _familyService.members;
-        final vaultName = _familyService.vaultName;
-        final count = _familyService.memberCount;
-
+        final groups = _groups.groups;
+        final invites = _groups.incomingInvites;
         return Scaffold(
           backgroundColor: AnchorColors.bgWarmCream,
           appBar: AppBar(
-            title: Text('Family Workspace', style: AnchorTypography.headlineLarge),
+            title: Text('Family Groups', style: AnchorTypography.headlineLarge),
             actions: [
               IconButton(
-                icon: const Icon(Icons.person_add_outlined, color: AnchorColors.primaryNavy),
-                onPressed: () {
-                  Navigator.push(
-                    context,
-                    MaterialPageRoute(builder: (_) => const AddFamilyMembersScreen()),
-                  );
-                },
+                tooltip: 'Create a group',
+                icon: const Icon(Icons.group_add_outlined, color: AnchorColors.primaryNavy),
+                onPressed: _createGroup,
               ),
             ],
           ),
-          body: SingleChildScrollView(
-            padding: const EdgeInsets.all(20.0),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          body: RefreshIndicator(
+            onRefresh: _reload,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(20),
               children: [
-                // Vault Header Card
+                if (_loadError != null) ...[
+                  Text(_loadError!, style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.alertCoral)),
+                  const SizedBox(height: 12),
+                ],
+                if (invites.isNotEmpty) ...[
+                  Text('Invitations for You', style: AnchorTypography.titleMedium),
+                  const SizedBox(height: 10),
+                  for (final invite in invites) ...[InviteCard(invite: invite), const SizedBox(height: 10)],
+                  const SizedBox(height: 14),
+                ],
                 Container(
-                  padding: const EdgeInsets.all(18),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
                     color: AnchorColors.cardCreamElevated,
                     borderRadius: BorderRadius.circular(16),
                     border: Border.all(color: AnchorColors.borderSand),
-                    boxShadow: [
-                      BoxShadow(color: AnchorColors.primaryNavy.withOpacity(0.02), blurRadius: 6, offset: const Offset(0, 2)),
-                    ],
                   ),
                   child: Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: const BoxDecoration(
-                          color: AnchorColors.creamBox,
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.shield, color: AnchorColors.primaryNavy, size: 28),
+                      const CircleAvatar(
+                        backgroundColor: AnchorColors.creamBox,
+                        child: Icon(Icons.lock_person_outlined, color: AnchorColors.primaryNavy),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(vaultName, style: AnchorTypography.headlineMedium),
-                            const SizedBox(height: 2),
-                            Text('$count Active Vault Member${count == 1 ? '' : 's'}', style: AnchorTypography.bodySmall),
+                            Text('Personal Space', style: AnchorTypography.titleSmall),
+                            Text('Encrypted with your own key. No group can ever see it.', style: AnchorTypography.bodySmall),
                           ],
                         ),
-                      ),
-                      ElevatedButton(
-                        onPressed: () {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text('Invite link copied: anchor://invite/${vaultName.toLowerCase().replaceAll(' ', '-')}'),
-                              backgroundColor: AnchorColors.primaryNavy,
-                            ),
-                          );
-                        },
-                        style: ElevatedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8)),
-                        child: Text('Invite Link', style: AnchorTypography.buttonText.copyWith(fontSize: 12)),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 24),
-
-                Text('Members & Roles', style: AnchorTypography.titleMedium),
-                const SizedBox(height: 12),
-
-                ...members.map((m) {
-                  final initial = (m['name'] != null && m['name']!.isNotEmpty)
-                      ? m['name']![0].toUpperCase()
-                      : 'U';
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    padding: const EdgeInsets.all(16),
+                const SizedBox(height: 20),
+                Text('Your Groups', style: AnchorTypography.titleMedium),
+                const SizedBox(height: 10),
+                if (groups.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(20),
                     decoration: BoxDecoration(
                       color: AnchorColors.cardCreamElevated,
                       borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: AnchorColors.borderSand),
-                      boxShadow: [
-                        BoxShadow(color: AnchorColors.primaryNavy.withOpacity(0.02), blurRadius: 6, offset: const Offset(0, 2)),
-                      ],
                     ),
-                    child: Row(
+                    child: Column(
                       children: [
-                        CircleAvatar(
-                          backgroundColor: AnchorColors.primaryNavy,
-                          child: Text(
-                            initial,
-                            style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                          ),
+                        const Icon(Icons.groups_2_outlined, size: 40, color: AnchorColors.textMuted),
+                        const SizedBox(height: 8),
+                        Text('No groups yet', style: AnchorTypography.titleSmall),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Create a group to share documents and passwords with family. Each group has its own encryption key.',
+                          textAlign: TextAlign.center,
+                          style: AnchorTypography.bodySmall,
                         ),
-                        const SizedBox(width: 14),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(m['name'] ?? 'User', style: AnchorTypography.titleSmall),
-                              Text('${m['relation'] ?? ''} • ${m['email'] ?? ''}', style: AnchorTypography.bodySmall),
-                            ],
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: AnchorColors.creamBox,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            m['role'] ?? 'Member',
-                            style: AnchorTypography.labelMedium.copyWith(color: AnchorColors.ceruleanTeal, fontWeight: FontWeight.bold),
-                          ),
-                        ),
+                        const SizedBox(height: 12),
+                        ElevatedButton(onPressed: _createGroup, child: Text('Create a Group', style: AnchorTypography.buttonText)),
                       ],
                     ),
-                  );
-                }),
+                  )
+                else
+                  for (final g in groups) _groupTile(g),
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  Widget _groupTile(VaultGroup g) {
+    final needsAccess = g.members.where((m) => m.status == MemberStatus.needsAccess).length;
+    final subtitle = [
+      g.myRole,
+      '${g.activeCount} member${g.activeCount == 1 ? '' : 's'}',
+      if (g.invitedCount > 0) '${g.invitedCount} invited',
+      if (!g.hasKey) 'waiting for access',
+      if (g.canManage && needsAccess > 0) '$needsAccess need${needsAccess == 1 ? 's' : ''} access',
+    ].join(' • ');
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: AnchorColors.cardCreamElevated,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: g.canManage && needsAccess > 0 ? const Color(0xFFD9922E) : AnchorColors.borderSand,
+        ),
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: ListTile(
+          key: ValueKey('group-${g.id}'),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+          leading: CircleAvatar(
+            backgroundColor: g.hasKey ? AnchorColors.primaryNavy : AnchorColors.creamBox,
+            child: Icon(g.hasKey ? Icons.groups_2 : Icons.hourglass_top, color: g.hasKey ? Colors.white : AnchorColors.primaryNavy),
+          ),
+          title: Text(g.name, style: AnchorTypography.titleSmall),
+          subtitle: Text(subtitle, style: AnchorTypography.bodySmall),
+          trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
+          onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => GroupDetailScreen(groupId: g.id))),
+        ),
+      ),
     );
   }
 }

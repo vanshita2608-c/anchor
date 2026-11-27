@@ -1,3 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import '../../core/security/key_hierarchy_manager.dart';
+import '../../core/services/vault_repository.dart';
 import 'package:flutter/material.dart';
 import '../../core/services/current_user.dart';
 import '../../core/services/google_auth_service.dart';
@@ -14,7 +20,91 @@ class ProfileScreen extends StatefulWidget {
 }
 
 class _ProfileScreenState extends State<ProfileScreen> {
-  bool _gmailConnected = false;
+  bool _busy = false;
+
+  void _snack(String msg, {bool error = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+    );
+  }
+
+  Future<void> _exportBackup() async {
+    setState(() => _busy = true);
+    try {
+      final backup = await VaultRepository().exportEncryptedBackup();
+      final dir = await getTemporaryDirectory();
+      final stamp = DateTime.now().toIso8601String().substring(0, 10);
+      final file = File('${dir.path}/anchor-encrypted-backup-$stamp.json');
+      await file.writeAsString(const JsonEncoder.withIndent('  ').convert(backup), flush: true);
+      if (mounted) setState(() => _busy = false);
+      await Share.shareXFiles(
+        [XFile(file.path, mimeType: 'application/json')],
+        subject: 'Anchor encrypted vault backup',
+      );
+    } catch (e) {
+      debugPrint('Export notice: $e');
+      _snack("Couldn't export your vault. Check your connection.", error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deleteAccount() async {
+    final confirmCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setD) => AlertDialog(
+          backgroundColor: AnchorColors.cardCreamElevated,
+          title: Text('Delete account & vault?', style: AnchorTypography.headlineMedium),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Every document, file, password, contact and encryption key is deleted permanently. '
+                'This cannot be undone. Type DELETE to confirm.',
+                style: AnchorTypography.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              TextField(controller: confirmCtrl, onChanged: (_) => setD(() {}), decoration: const InputDecoration(labelText: 'Type DELETE')),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+              onPressed: confirmCtrl.text.trim() == 'DELETE' ? () => Navigator.pop(ctx, true) : null,
+              child: Text('Delete Forever', style: AnchorTypography.buttonText),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true) return;
+
+    setState(() => _busy = true);
+    try {
+      final accountDeleted = await VaultRepository().deleteAllVaultData();
+      await KeyHierarchyManager().wipeLocalKeys();
+      await GoogleAuthService().signOut();
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const AuthScreen()),
+        (route) => false,
+      );
+      if (!accountDeleted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Your vault was erased. Your sign-in account itself could not be removed yet.'),
+        ));
+      }
+    } catch (e) {
+      debugPrint('Delete account notice: $e');
+      if (mounted) setState(() => _busy = false);
+      _snack("Couldn't delete everything. Check your connection and try again.", error: true);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -32,7 +122,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
       appBar: AppBar(
         title: Text('Profile & Settings', style: AnchorTypography.headlineLarge),
       ),
-      body: SingleChildScrollView(
+      body: _busy
+          ? const Center(child: CircularProgressIndicator(color: AnchorColors.primaryNavy))
+          : SingleChildScrollView(
         padding: const EdgeInsets.all(20.0),
         child: Column(
           children: [
@@ -53,7 +145,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     radius: 30,
                     backgroundColor: AnchorColors.primaryNavy,
                     child: Text(
-                      userName[0].toUpperCase(),
+                      userName.isEmpty ? 'U' : userName[0].toUpperCase(),
                       style: AnchorTypography.displayLarge.copyWith(color: Colors.white),
                     ),
                   ),
@@ -106,18 +198,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           ],
                         ),
                       ),
-                      Switch(
-                        activeColor: AnchorColors.primaryNavy,
-                        value: _gmailConnected,
-                        onChanged: (val) {
-                          setState(() => _gmailConnected = val);
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(
-                              content: Text(val ? 'Gmail connection initialized' : 'Gmail disconnected'),
-                              backgroundColor: AnchorColors.primaryNavy,
-                            ),
-                          );
-                        },
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(color: AnchorColors.creamBox, borderRadius: BorderRadius.circular(8)),
+                        child: Text('Coming soon', style: AnchorTypography.labelMedium.copyWith(color: AnchorColors.textSecondary)),
                       ),
                     ],
                   ),
@@ -147,7 +231,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     subtitle: Text('Review interactive product walkthrough', style: AnchorTypography.bodySmall),
                     trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
                     onTap: () {
-                      Navigator.push(context, MaterialPageRoute(builder: (_) => const FeatureTourScreen()));
+                      Navigator.push(context, MaterialPageRoute(builder: (_) => const FeatureTourScreen(isReplay: true)));
                     },
                   ),
                   const Divider(color: AnchorColors.borderSand, height: 1),
@@ -158,13 +242,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       child: const Icon(Icons.download_outlined, color: AnchorColors.primaryNavy, size: 18),
                     ),
                     title: Text('Export Encrypted Vault Data', style: AnchorTypography.titleSmall),
-                    subtitle: Text('Download local backup of vault objects', style: AnchorTypography.bodySmall),
+                    subtitle: Text('Ciphertext only; restorable with your master password', style: AnchorTypography.bodySmall),
                     trailing: const Icon(Icons.arrow_forward_ios, size: 14, color: AnchorColors.textMuted),
-                    onTap: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Exporting encrypted backup...'), backgroundColor: AnchorColors.primaryNavy),
-                      );
-                    },
+                    onTap: _busy ? null : _exportBackup,
                   ),
                   const Divider(color: AnchorColors.borderSand, height: 1),
                   ListTile(
@@ -175,7 +255,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     title: Text('Delete Account & Clear Vault', style: AnchorTypography.titleSmall.copyWith(color: AnchorColors.alertCoral)),
                     subtitle: Text('Permanently wipes encryption keys and vault items', style: AnchorTypography.bodySmall),
-                    onTap: () {},
+                    onTap: _busy ? null : _deleteAccount,
                   ),
                 ],
               ),
@@ -189,9 +269,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
               height: 52,
               child: OutlinedButton.icon(
                 onPressed: () async {
+                  final navigator = Navigator.of(context);
                   await GoogleAuthService().signOut();
                   if (!mounted) return;
-                  Navigator.of(context).pushAndRemoveUntil(
+                  navigator.pushAndRemoveUntil(
                     MaterialPageRoute(builder: (_) => const AuthScreen()),
                     (route) => false,
                   );

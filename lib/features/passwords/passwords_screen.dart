@@ -1,7 +1,9 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
+import '../../core/security/key_hierarchy_manager.dart';
 import 'package:flutter/services.dart';
 import '../../core/models/password_item.dart';
+import '../../core/services/group_service.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
@@ -20,9 +22,13 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
   final List<String> _categories = [
     'All',
     'OTT & Entertainment',
+    'Wi-Fi',
+    'Banking',
+    'PIN',
     'Shopping',
     'Utilities',
     'Accounts',
+    'Other',
   ];
 
   List<PasswordItem> _passwords = [];
@@ -33,9 +39,20 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
   void initState() {
     super.initState();
     _loadPasswords();
+    // Lives in the Vault tab; refresh when passwords change elsewhere.
+    _repo.addListener(_loadPasswords);
+    GroupService().addListener(_loadPasswords);
+  }
+
+  @override
+  void dispose() {
+    _repo.removeListener(_loadPasswords);
+    GroupService().removeListener(_loadPasswords);
+    super.dispose();
   }
 
   Future<void> _loadPasswords() async {
+    if (!mounted || !KeyHierarchyManager().isVaultUnlocked) return;
     setState(() {
       _isLoading = true;
       _loadError = null;
@@ -43,6 +60,13 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
     try {
       final items = await _repo.fetchPasswords();
       if (mounted) setState(() => _passwords = items);
+    } on GroupKeyUnavailableException catch (e) {
+      if (mounted) {
+        setState(() {
+          _passwords = [];
+          _loadError = '$e An owner or admin needs to grant it.';
+        });
+      }
     } catch (e) {
       debugPrint('Load passwords notice: $e');
       if (mounted) setState(() => _loadError = "Couldn't load your passwords.");
@@ -62,7 +86,13 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
     try {
       final plain = await _repo.revealPassword(item);
       await Clipboard.setData(ClipboardData(text: plain));
-      _showSnack('Password for ${item.websiteTitle} copied');
+      _repo.logPasswordAccess(item, copied: true);
+      _showSnack('Password for ${item.websiteTitle} copied. Clipboard clears in 30 seconds.');
+      // Don't leave the secret on the clipboard indefinitely.
+      Future.delayed(const Duration(seconds: 30), () async {
+        final current = await Clipboard.getData(Clipboard.kTextPlain);
+        if (current?.text == plain) await Clipboard.setData(const ClipboardData(text: ''));
+      });
     } catch (e) {
       debugPrint('Reveal password notice: $e');
       _showSnack("Couldn't decrypt this password.", error: true);
@@ -75,8 +105,14 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
         return Icons.tv_outlined;
       case 'Shopping':
         return Icons.shopping_bag_outlined;
-      case 'Utilities':
+      case 'Wi-Fi':
         return Icons.wifi;
+      case 'Banking':
+        return Icons.account_balance_outlined;
+      case 'PIN':
+        return Icons.pin_outlined;
+      case 'Utilities':
+        return Icons.bolt_outlined;
       case 'Accounts':
         return Icons.account_circle_outlined;
       default:
@@ -84,16 +120,26 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
     }
   }
 
-  void _showAddPasswordSheet() {
-    final serviceCtrl = TextEditingController();
-    final userCtrl = TextEditingController();
+  void _showAddPasswordSheet() => _showPasswordForm();
+
+  /// Add (when [existing] is null) or edit a password. Editing can also move it to another space.
+  Future<void> _showPasswordForm({PasswordItem? existing}) async {
+    final groups = GroupService();
+    if (existing == null && !groups.canAddToCurrentSpace) {
+      _showSnack(groups.currentGroup?.hasKey == false
+          ? 'Waiting for access to ${groups.currentSpaceName}.'
+          : 'Your role in ${groups.currentSpaceName} can only view items.', error: true);
+      return;
+    }
+    final serviceCtrl = TextEditingController(text: existing?.websiteTitle);
+    final userCtrl = TextEditingController(text: existing?.username);
     final pwdCtrl = TextEditingController();
-    String category = 'OTT & Entertainment';
-    String accessPermission = 'Entire Vault';
+    String category = existing != null && _categories.contains(existing.category) ? existing.category : 'OTT & Entertainment';
+    String? space = existing?.familyId ?? groups.currentSpaceId;
     bool saving = false;
     String? formError;
 
-    showModalBottomSheet(
+    await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: AnchorColors.cardCreamElevated,
@@ -118,7 +164,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text('Add Password', style: AnchorTypography.headlineMedium),
+                        Text(existing == null ? 'Add Password' : 'Edit Password', style: AnchorTypography.headlineMedium),
                         TextButton.icon(
                           onPressed: () {
                             final gen = _generatePassword();
@@ -148,21 +194,31 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                       controller: pwdCtrl,
                       obscureText: false,
                       style: AnchorTypography.bodyLarge,
-                      decoration: const InputDecoration(labelText: 'Password'),
+                      decoration: InputDecoration(
+                        labelText: existing == null ? 'Password' : 'New Password',
+                        helperText: existing == null ? null : 'Leave empty to keep the current password',
+                      ),
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
-                      value: category,
+                      initialValue: category,
                       decoration: const InputDecoration(labelText: 'Category'),
                       items: _categories.where((c) => c != 'All').map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
                       onChanged: (val) => setModalState(() => category = val!),
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      value: accessPermission,
-                      decoration: const InputDecoration(labelText: 'Who Can Access?'),
-                      items: ['Only Me', 'Selected Members', 'Entire Vault'].map((p) => DropdownMenuItem(value: p, child: Text(p))).toList(),
-                      onChanged: (val) => setModalState(() => accessPermission = val!),
+                    DropdownButtonFormField<String?>(
+                      key: const ValueKey('password-space'),
+                      initialValue: space,
+                      decoration: const InputDecoration(
+                        labelText: 'Space',
+                        helperText: 'Personal is only you. A group is everyone you grant access.',
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(value: null, child: Text('Personal (only me)')),
+                        for (final g in groups.writableGroups) DropdownMenuItem<String?>(value: g.id, child: Text(g.name)),
+                      ],
+                      onChanged: (val) => setModalState(() => space = val),
                     ),
                     if (formError != null) ...[
                       const SizedBox(height: 12),
@@ -176,7 +232,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                         onPressed: saving
                             ? null
                             : () async {
-                                if (serviceCtrl.text.trim().isEmpty || pwdCtrl.text.isEmpty) {
+                                if (serviceCtrl.text.trim().isEmpty || (existing == null && pwdCtrl.text.isEmpty)) {
                                   setModalState(() => formError = 'Please enter a service name and password.');
                                   return;
                                 }
@@ -185,15 +241,31 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                                   formError = null;
                                 });
                                 try {
-                                  await _repo.addPassword(
-                                    websiteTitle: serviceCtrl.text.trim(),
-                                    username: userCtrl.text.trim(),
-                                    password: pwdCtrl.text,
-                                    category: category,
-                                    accessLevel: accessPermission,
-                                  );
+                                  if (existing == null) {
+                                    await _repo.addPassword(
+                                      websiteTitle: serviceCtrl.text.trim(),
+                                      username: userCtrl.text.trim(),
+                                      password: pwdCtrl.text,
+                                      category: category,
+                                      spaceId: space,
+                                      currentSpace: false,
+                                    );
+                                  } else {
+                                    await _repo.updatePassword(
+                                      existing,
+                                      websiteTitle: serviceCtrl.text.trim(),
+                                      username: userCtrl.text.trim(),
+                                      newPassword: pwdCtrl.text,
+                                      category: category,
+                                      moveToSpace: space,
+                                      move: true,
+                                    );
+                                  }
                                   if (ctx.mounted) Navigator.pop(ctx);
                                   await _loadPasswords();
+                                  if (space != groups.currentSpaceId) {
+                                    _showSnack('Saved to ${groups.groupById(space)?.name ?? 'Personal'}');
+                                  }
                                 } catch (e) {
                                   debugPrint('Save password notice: $e');
                                   setModalState(() {
@@ -204,7 +276,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                               },
                         child: saving
                             ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                            : Text('Save Password to Vault', style: AnchorTypography.buttonText),
+                            : Text(existing == null ? 'Save Password to Vault' : 'Save Changes', style: AnchorTypography.buttonText),
                       ),
                     ),
                   ],
@@ -217,10 +289,142 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
     );
   }
 
+  static Color _strengthColor(PasswordItem p) {
+    if (p.securityScore >= 80) return AnchorColors.statusMint;
+    if (p.securityScore >= 50) return const Color(0xFFD9922E);
+    return AnchorColors.alertCoral;
+  }
+
+  void _showPasswordDetails(PasswordItem item) {
+    String? revealed;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: AnchorColors.cardCreamElevated,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(_iconFor(item.category), color: AnchorColors.primaryNavy, size: 28),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(item.websiteTitle, style: AnchorTypography.headlineMedium)),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text('${item.category} • ${item.strengthLabel} (${item.securityScore}/100)',
+                  style: AnchorTypography.bodySmall.copyWith(color: _strengthColor(item))),
+              const SizedBox(height: 16),
+              if (item.username.isNotEmpty) ...[
+                Text('Username', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.textMuted)),
+                SelectableText(item.username, style: AnchorTypography.bodyLarge),
+                const SizedBox(height: 12),
+              ],
+              Text('Password', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.textMuted)),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      revealed ?? '••••••••••••',
+                      key: const ValueKey('password-value'),
+                      style: AnchorTypography.bodyLarge.copyWith(fontFamily: revealed == null ? null : 'Courier'),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: revealed == null ? 'Reveal' : 'Hide',
+                    icon: Icon(revealed == null ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                        color: AnchorColors.primaryNavy),
+                    onPressed: () async {
+                      if (revealed != null) {
+                        setSheet(() => revealed = null);
+                        return;
+                      }
+                      try {
+                        final plain = await _repo.revealPassword(item);
+                        _repo.logPasswordAccess(item, copied: false);
+                        setSheet(() => revealed = plain);
+                      } catch (e) {
+                        _showSnack("Couldn't decrypt this password.", error: true);
+                      }
+                    },
+                  ),
+                  IconButton(
+                    tooltip: 'Copy password',
+                    icon: const Icon(Icons.copy_outlined, color: AnchorColors.primaryNavy),
+                    onPressed: () => _copyPassword(item),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text('Space: ${item.familyId == null ? 'Personal (only you)' : item.accessLevel}', style: AnchorTypography.bodySmall),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (GroupService().canEditSpace(item.familyId))
+                    TextButton.icon(
+                      icon: const Icon(Icons.edit_outlined, color: AnchorColors.primaryNavy),
+                      label: Text('Edit', style: AnchorTypography.bodyMedium),
+                      onPressed: () {
+                        Navigator.pop(ctx);
+                        _showPasswordForm(existing: item);
+                      },
+                    ),
+                ],
+              ),
+              Center(
+                child: TextButton.icon(
+                  icon: const Icon(Icons.delete_outline, color: AnchorColors.alertCoral),
+                  label: Text('Delete Password', style: AnchorTypography.bodyMedium.copyWith(color: AnchorColors.alertCoral)),
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await _confirmDelete(item);
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmDelete(PasswordItem item) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AnchorColors.cardCreamElevated,
+        title: Text('Delete ${item.websiteTitle}?', style: AnchorTypography.headlineMedium),
+        content: Text('This password is removed from your vault permanently.', style: AnchorTypography.bodySmall),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text('Delete', style: AnchorTypography.buttonText),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await _repo.deletePassword(item);
+      await _loadPasswords();
+      _showSnack('${item.websiteTitle} deleted');
+    } catch (e) {
+      debugPrint('Delete password notice: $e');
+      _showSnack("Couldn't delete this password.", error: true);
+    }
+  }
+
   String _generatePassword() {
     const chars = r'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()';
     final rnd = Random.secure();
-    return List.generate(14, (_) => chars[rnd.nextInt(chars.length)]).join();
+    return List.generate(20, (_) => chars[rnd.nextInt(chars.length)]).join();
   }
 
   @override
@@ -291,7 +495,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                       children: [
                         const Icon(Icons.key_off_outlined, size: 54, color: AnchorColors.textMuted),
                         const SizedBox(height: 12),
-                        Text('No passwords saved yet', style: AnchorTypography.titleMedium),
+                        Text(_passwords.isEmpty ? 'No passwords saved yet' : 'No passwords in $_selectedCategory', style: AnchorTypography.titleMedium),
                         const SizedBox(height: 6),
                         Text('Tap Add Password to save your first one', style: AnchorTypography.bodySmall),
                       ],
@@ -303,7 +507,10 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                   separatorBuilder: (_, __) => const SizedBox(height: 12),
                   itemBuilder: (context, index) {
                     final pwd = filtered[index];
-                    return Container(
+                    return InkWell(
+                      borderRadius: BorderRadius.circular(16),
+                      onTap: () => _showPasswordDetails(pwd),
+                      child: Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
                         color: AnchorColors.cardCreamElevated,
@@ -331,7 +538,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                                 Text(pwd.websiteTitle, style: AnchorTypography.titleSmall),
                                 const SizedBox(height: 2),
                                 Text(
-                                  [if (pwd.username.isNotEmpty) pwd.username, 'Shared: ${pwd.accessLevel}'].join(' • '),
+                                  [if (pwd.username.isNotEmpty) pwd.username, pwd.familyId == null ? 'Only you' : pwd.accessLevel].join(' • '),
                                   style: AnchorTypography.bodySmall,
                                 ),
                               ],
@@ -340,12 +547,12 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                           Container(
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                             decoration: BoxDecoration(
-                              color: AnchorColors.statusMint.withOpacity(0.12),
+                              color: _strengthColor(pwd).withOpacity(0.12),
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
                               pwd.strengthLabel,
-                              style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.statusMint, fontWeight: FontWeight.bold),
+                              style: AnchorTypography.bodySmall.copyWith(color: _strengthColor(pwd), fontWeight: FontWeight.bold),
                             ),
                           ),
                           IconButton(
@@ -355,13 +562,14 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                           ),
                         ],
                       ),
-                    );
+                    ));
                   },
                 ),
           ),
         ],
       ),
       floatingActionButton: FloatingActionButton.extended(
+        heroTag: null, // both live in the Vault tab at once
         backgroundColor: AnchorColors.primaryNavy,
         onPressed: _showAddPasswordSheet,
         icon: const Icon(Icons.add, color: Colors.white),

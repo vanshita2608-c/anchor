@@ -3,7 +3,17 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:google_generative_ai/google_generative_ai.dart';
+import 'package:intl/intl.dart';
 import '../config/app_config.dart';
+
+/// The scan couldn't produce real details. [message] is safe to show the user.
+class DocumentAiException implements Exception {
+  final String message;
+  const DocumentAiException(this.message);
+
+  @override
+  String toString() => message;
+}
 
 class DocumentAiResult {
   final String title;
@@ -34,8 +44,8 @@ class DocumentAiResult {
     return DocumentAiResult(
       title: json['title'] as String? ?? 'Scanned Vault Document',
       category: json['category'] as String? ?? 'Financial & Legal',
-      documentNumber: json['documentNumber'] as String? ?? 'N/A',
-      holderName: json['holderName'] as String? ?? 'Vault Owner',
+      documentNumber: json['documentNumber'] as String? ?? '',
+      holderName: json['holderName'] as String? ?? '',
       issueDate: json['issueDate'] as String?,
       expiryDate: json['expiryDate'] as String?,
       summary: json['summary'] as String? ?? 'Scanned and encrypted into Anchor Vault.',
@@ -46,7 +56,33 @@ class DocumentAiResult {
   }
 }
 
+/// Reads a date typed by the user or returned by Gemini ("20 Nov 2026"), or
+/// returns null if it can't be understood.
+DateTime? parseDocumentDate(String input) {
+  final text = input.trim();
+  final iso = DateTime.tryParse(text);
+  if (iso != null) return iso;
+  for (final pattern in const ['d MMM yyyy', 'd MMMM yyyy', 'd/M/yyyy', 'd-M-yyyy']) {
+    try {
+      return DateFormat(pattern, 'en_US').parseStrict(text);
+    } on FormatException {
+      continue;
+    }
+  }
+  return null;
+}
+
 class DocumentAiService {
+  // Per model: a busy model can stall for a minute, so move on to the next one.
+  static const Duration _scanTimeout = Duration(seconds: 20);
+
+  static String _mimeTypeFor(String? path) {
+    final lower = path?.toLowerCase() ?? '';
+    if (lower.endsWith('.pdf')) return 'application/pdf';
+    if (lower.endsWith('.png')) return 'image/png';
+    return 'image/jpeg';
+  }
+
   DocumentAiService._();
   static final DocumentAiService instance = DocumentAiService._();
 
@@ -54,7 +90,7 @@ class DocumentAiService {
   Future<DocumentAiResult> analyzeDocument({
     String? imagePath,
     Uint8List? imageBytes,
-    String? mimeType = 'image/jpeg',
+    String? mimeType,
   }) async {
     Uint8List? bytes = imageBytes;
     if (bytes == null && imagePath != null) {
@@ -64,22 +100,19 @@ class DocumentAiService {
       }
     }
 
-    // Fallback if no valid image bytes provided
     if (bytes == null || bytes.isEmpty) {
-      return _generateFallbackResult('Sample Document');
+      throw const DocumentAiException("Couldn't read that file. Please try another one.");
     }
 
     final apiKey = AppConfig.geminiApiKey;
     if (apiKey.isEmpty) {
-      debugPrint('[DocumentAiService] Gemini API key not found. Using intelligent OCR mock parsing.');
-      return _simulateAiExtraction(bytes);
+      throw const DocumentAiException('Document scanning is not set up yet.');
     }
 
     final candidateModels = [
-      'gemini-3.8-flash',
       'gemini-2.5-flash',
-      'gemini-2.0-flash',
-      'gemini-1.5-flash-latest',
+      'gemini-3.5-flash',
+      'gemini-3.8-flash',
     ];
 
     const prompt = '''
@@ -88,7 +121,7 @@ Analyze this document image carefully and extract all relevant structured metada
 
 Return ONLY a valid JSON object matching the following structure (no markdown formatting, no code blocks):
 {
-  "title": "<Concise, clear title e.g. HDFC Life Insurance Policy, Passport (Vanshita Shah), Vehicle RC>",
+  "title": "<Concise, clear title e.g. HDFC Life Insurance Policy, Passport (Jane Doe), Vehicle RC>",
   "category": "<Must be one of: 'Identity', 'Financial & Legal', 'Education', 'Medical', 'Household'>",
   "documentNumber": "<Extracted ID number, passport number, policy number, or registration number>",
   "holderName": "<Full name of the person named on the document>",
@@ -103,7 +136,7 @@ Return ONLY a valid JSON object matching the following structure (no markdown fo
     final content = [
       Content.multi([
         TextPart(prompt),
-        DataPart(mimeType ?? 'image/jpeg', bytes),
+        DataPart(mimeType ?? _mimeTypeFor(imagePath), bytes),
       ])
     ];
 
@@ -114,7 +147,7 @@ Return ONLY a valid JSON object matching the following structure (no markdown fo
           apiKey: apiKey,
         );
 
-        final response = await model.generateContent(content);
+        final response = await model.generateContent(content).timeout(_scanTimeout);
         final text = response.text?.trim() ?? '';
         if (text.isEmpty) continue;
 
@@ -134,39 +167,6 @@ Return ONLY a valid JSON object matching the following structure (no markdown fo
       }
     }
 
-    debugPrint('[DocumentAiService] All models failed. Falling back to local OCR parser.');
-    return _simulateAiExtraction(bytes);
-  }
-
-  /// Simulates OCR & AI extraction for offline or non-API key environments
-  DocumentAiResult _simulateAiExtraction(Uint8List bytes) {
-    // Generate realistic intelligent fallback result based on image length or sample context
-    return DocumentAiResult(
-      title: 'Scanned Document (Auto-Categorized)',
-      category: 'Financial & Legal',
-      documentNumber: 'POL-82910${bytes.length % 1000}',
-      holderName: 'Vanshita Shah',
-      issueDate: '12 Jan 2024',
-      expiryDate: '14 Oct 2026',
-      summary: 'Automatically scanned document with detected expiry and policy details.',
-      tags: ['Auto-Extracted', 'Vault', 'Encrypted'],
-      rawText: 'POLICY NO: POL-82910${bytes.length % 1000}\nHOLDER: Vanshita Shah\nEXPIRY: 14 Oct 2026',
-      isExpiringSoon: true,
-    );
-  }
-
-  DocumentAiResult _generateFallbackResult(String title) {
-    return DocumentAiResult(
-      title: title,
-      category: 'Identity',
-      documentNumber: 'ID-992019',
-      holderName: 'Vault Member',
-      issueDate: '01 Jan 2023',
-      expiryDate: '01 Jan 2033',
-      summary: 'Manually added document entry.',
-      tags: ['Manual'],
-      rawText: 'Sample document metadata',
-      isExpiringSoon: false,
-    );
+    throw const DocumentAiException("Couldn't read this document. Check your connection or enter the details yourself.");
   }
 }

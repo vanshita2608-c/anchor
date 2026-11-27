@@ -106,7 +106,7 @@ class _AuthScreenState extends State<AuthScreen> {
 
   Future<void> _handleEmailAuth() async {
     final email = _emailController.text.trim();
-    final password = _passwordController.text.trim();
+    final password = _passwordController.text;
     final name = _nameController.text.trim();
     final username = _usernameController.text.trim();
     final mobile = _mobileController.text.trim();

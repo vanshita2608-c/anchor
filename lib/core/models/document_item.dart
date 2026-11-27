@@ -9,6 +9,17 @@ class DocumentItem {
   final DateTime? expiryDate;
   final DateTime createdAt;
 
+  /// Path of the encrypted original in the `vault-documents` bucket, if one was stored.
+  final String? filePath;
+  final String? mimeType;
+  final String? fileNonce;
+
+  /// The group this document belongs to, or null for the Personal space.
+  final String? familyId;
+  final String ownerId;
+
+  bool get hasFile => filePath != null && fileNonce != null;
+
   const DocumentItem({
     required this.id,
     required this.title,
@@ -17,6 +28,11 @@ class DocumentItem {
     required this.idNumber,
     this.expiryDate,
     required this.createdAt,
+    this.filePath,
+    this.mimeType,
+    this.fileNonce,
+    this.familyId,
+    this.ownerId = '',
   });
 
   int? get daysUntilExpiry {

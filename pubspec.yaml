@@ -44,9 +44,14 @@ dependencies:
   uuid: ^4.4.0
   share_plus: ^9.0.0
   flutter_dotenv: ^6.0.1
+  url_launcher: ^6.3.3
+  flutter_local_notifications: ^18.0.1
+  timezone: ^0.10.1
 
 dev_dependencies:
   flutter_test:
+    sdk: flutter
+  integration_test:
     sdk: flutter
   flutter_lints: ^3.0.0
   http: ^1.6.0
@@ -61,16 +66,15 @@ flutter:
     - assets/fonts/
 
   fonts:
-    - family: Otama
+    - family: Plus Jakarta Sans
       fonts:
-        - asset: assets/fonts/Otama-Regular.ttf
-        - asset: assets/fonts/Otama-Bold.ttf
-          weight: 700
-        - asset: assets/fonts/Otama-SemiBold.ttf
+        - asset: assets/fonts/PlusJakartaSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/PlusJakartaSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/PlusJakartaSans-SemiBold.ttf
           weight: 600
-    - family: OtamaDisplay
-      fonts:
-        - asset: assets/fonts/OtamaDisplay-Bold.ttf
+        - asset: assets/fonts/PlusJakartaSans-Bold.ttf
           weight: 700
-        - asset: assets/fonts/OtamaDisplay-Black.ttf
-          weight: 900
+        - asset: assets/fonts/PlusJakartaSans-ExtraBold.ttf
+          weight: 800
