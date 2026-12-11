@@ -1,5 +1,6 @@
 import 'dart:math';
 import 'dart:convert';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -275,6 +276,34 @@ class FakeSupabaseServer {
           });
         }
         inv['status'] = 'ACCEPTED';
+        return _json(inv['family_id'], 200);
+      case 'accept_invitation_code': // migration 010
+        final code = '${params['code'] ?? ''}'.toUpperCase();
+        final hash = 'sha256:${crypto.sha256.convert(utf8.encode(code))}';
+        final inv = table('family_invitations').cast<Map<String, dynamic>?>().firstWhere(
+              (i) => i!['invitation_code'] == hash &&
+                  i['invitee_email'] == null &&
+                  i['status'] == 'PENDING' &&
+                  DateTime.parse(i['expires_at'] as String).isAfter(DateTime.now()),
+              orElse: () => null,
+            );
+        if (inv == null) return _json({'message': 'Invitation not found or no longer valid', 'code': 'P0001'}, 400);
+        if (table('family_members').any((m) => m['family_id'] == inv['family_id'] && m['user_id'] == caller.id)) {
+          return _json({'message': 'You are already in this group', 'code': 'P0001'}, 400);
+        }
+        table('family_members').add({
+          'id': 'id-${++_idCounter}',
+          'family_id': inv['family_id'],
+          'user_id': caller.id,
+          'role': inv['role'],
+          'display_name': caller.email,
+          'email': caller.email,
+          'joined_at': DateTime.now().toUtc().toIso8601String(),
+        });
+        inv
+          ..['status'] = 'ACCEPTED'
+          ..['invitee_email'] = caller.email
+          ..['invitee_name'] = caller.email;
         return _json(inv['family_id'], 200);
       default:
         return _json(null, 200);

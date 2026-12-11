@@ -172,6 +172,54 @@ DO $$ BEGIN
 EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
 \echo PASS personal files are isolated per user
 
+-- ------------------------------------------------------- QR invites (010)
+SELECT pg_temp.as_user('owner');
+INSERT INTO family_invitations (family_id, inviter_id, invitee_email, role, invitation_code, expires_at, family_name)
+VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), NULL, 'VIEWER',
+        'sha256:' || encode(sha256(convert_to('QRTESTCODEQRTESTCODE', 'UTF8')), 'hex'), now() + interval '15 minutes', 'Mehta Family'),
+       ('f0000000-0000-0000-0000-000000000001', auth.uid(), NULL, 'ADMIN',
+        'sha256:' || encode(sha256(convert_to('EXPIREDCODEEXPIREDCD', 'UTF8')), 'hex'), now() - interval '1 minute', 'Mehta Family');
+SELECT pg_temp.as_user('viewer');
+DO $$ BEGIN
+  ASSERT (SELECT count(*) FROM family_invitations WHERE invitee_email IS NULL) = 2, 'members see the pending QR rows';
+  ASSERT (SELECT count(*) FROM family_invitations WHERE invitation_code LIKE '%QRTESTCODE%') = 0, 'but only a hash of the code';
+END $$;
+DO $$ BEGIN
+  INSERT INTO family_invitations (family_id, inviter_id, invitee_email, role, invitation_code, expires_at)
+  VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), NULL, 'ADMIN', 'sha256:x', now() + interval '1 day');
+  RAISE EXCEPTION 'FAIL a viewer created a QR invite';
+EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+SELECT pg_temp.as_user('outsider');
+DO $$ BEGIN
+  PERFORM accept_invitation_code('WRONGCODEWRONGCODEWR');
+  RAISE EXCEPTION 'FAIL a wrong QR code was accepted';
+EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF; END $$;
+DO $$ BEGIN
+  PERFORM accept_invitation_code('EXPIREDCODEEXPIREDCD');
+  RAISE EXCEPTION 'FAIL an expired QR code was accepted';
+EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF; END $$;
+DO $$ BEGIN
+  PERFORM accept_invitation((SELECT id FROM family_invitations WHERE invitee_email IS NULL LIMIT 1));
+  RAISE EXCEPTION 'FAIL a QR row was accepted through the email path';
+EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF; END $$;
+SELECT accept_invitation_code('qrtestcodeqrtestcode') IS NOT NULL AS qr_ok \gset
+DO $$ BEGIN
+  ASSERT (SELECT role FROM family_members WHERE user_id = auth.uid()) = 'VIEWER', 'joined with the role the admin chose';
+  ASSERT (SELECT count(*) FROM family_key_shares WHERE user_id = auth.uid()) = 0, 'joining gives no key';
+  ASSERT (SELECT invitee_email FROM family_invitations WHERE status = 'ACCEPTED' AND invitation_code LIKE 'sha256:%'
+          AND invitee_email = 'outsider@x.com') IS NOT NULL, 'the row records who used it';
+END $$;
+DO $$ BEGIN
+  PERFORM accept_invitation_code('QRTESTCODEQRTESTCODE');
+  RAISE EXCEPTION 'FAIL a QR code was used twice';
+EXCEPTION WHEN raise_exception THEN IF SQLERRM LIKE 'FAIL%' THEN RAISE; END IF; END $$;
+RESET ROLE;
+DO $$ BEGIN
+  ASSERT has_function_privilege('anon', 'public.accept_invitation_code(text)', 'EXECUTE') = false, 'anon cannot call it';
+END $$;
+SET ROLE authenticated;
+\echo PASS QR invites: hashed, single-use, expire, admin-only, role fixed, no key on join
+
 -- ----------------------------------------------------------- account deletion
 SELECT pg_temp.as_user('owner');
 SELECT delete_my_account();

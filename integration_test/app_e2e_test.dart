@@ -465,6 +465,26 @@ void main() {
     await tapText(tester, 'Mehta Family');
     await waitFor(tester, find.text('Invited'));
     await shot(tester, '23b_group_detail');
+
+    // QR invite: the admin shows a code; typing our own group's code is refused.
+    await tapWidget(tester, find.byKey(const ValueKey('qr-invite-button')));
+    await waitFor(tester, find.byKey(const ValueKey('create-qr')));
+    await shot(tester, '23c_qr_invite_setup');
+    await tapWidget(tester, find.byKey(const ValueKey('create-qr')));
+    await waitFor(tester, find.byKey(const ValueKey('group-invite-qr')));
+    final qrCode = tester.widget<SelectableText>(find.byKey(const ValueKey('qr-invite-code'))).data!;
+    expect(qrCode, matches(RegExp(r'^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$')));
+    await shot(tester, '23d_qr_invite_code');
+    await back(tester);
+    await back(tester);
+
+    await waitFor(tester, find.byKey(const ValueKey('join-qr-button')));
+    await tapWidget(tester, find.byKey(const ValueKey('join-qr-button')));
+    await waitFor(tester, find.byKey(const ValueKey('join-code-field')));
+    await tester.enterText(find.byKey(const ValueKey('join-code-field')), 'not-a-code');
+    await tapWidget(tester, find.byKey(const ValueKey('join-button')));
+    await waitFor(tester, find.textContaining("isn't an Anchor invitation code"));
+    await shot(tester, '23e_join_with_qr');
     await back(tester);
 
     await tapNav(tester, 'Security');

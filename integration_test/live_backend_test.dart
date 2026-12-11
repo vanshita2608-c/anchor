@@ -262,6 +262,24 @@ void main() {
     expect(shares.every((s) => s['key_version'] == 2), isTrue, reason: 'old key copies deleted');
   });
 
+  test('the member rejoins by QR code: hashed, single-use, no key until granted (migration 010)', () async {
+    if (!_enabled) return;
+    final invite = await groups.createQrInvite(groups.groupById(groupId)!, role: 'Viewer');
+    final stored = await db().from('family_invitations').select('invitation_code').eq('id', invite.id);
+    expect(stored.single['invitation_code'], QrInvite.hashOf(invite.code), reason: 'only the hash is on the server');
+
+    await signInAs(memberEmail, memberMaster);
+    await expectLater(groups.joinWithQrCode('AAAAAAAAAAAAAAAAAAAA'), throwsArgumentError);
+    expect(await groups.joinWithQrCode(invite.payload), 'QA Family $run');
+    expect(groups.groupById(groupId)!.myRole, 'Viewer');
+    expect(groups.groupById(groupId)!.hasKey, isFalse);
+    await expectLater(groups.joinWithQrCode(invite.payload), throwsArgumentError, reason: 'single-use');
+
+    await signInAs(ownerEmail, ownerMasterNow);
+    expect(await groups.qrInviteJoinedBy(invite), isNotNull);
+    expect(groups.groupById(groupId)!.members.firstWhere((m) => m.userId == memberId).status, MemberStatus.needsAccess);
+  });
+
   test('the audit chain verifies, and entries cannot be edited or deleted', () async {
     if (!_enabled) return;
     final result = await repo.verifyAuditLog();

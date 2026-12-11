@@ -5,6 +5,7 @@ import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import 'invite_member_sheet.dart';
+import 'qr_invite_screen.dart';
 
 /// One group: its members, invitations and access controls.
 class GroupDetailScreen extends StatefulWidget {
@@ -298,14 +299,27 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                     children: [
                       Text('Members (${group.activeCount})', style: AnchorTypography.titleMedium),
                       if (group.canManage)
-                        TextButton.icon(
-                          onPressed: _busy
-                              ? null
-                              : () async {
-                                  if (await showInviteMemberSheet(context, group)) _snack('Invitation sent');
-                                },
-                          icon: const Icon(Icons.person_add_alt_outlined, color: AnchorColors.ceruleanTeal, size: 20),
-                          label: Text('Invite', style: AnchorTypography.labelLarge.copyWith(color: AnchorColors.ceruleanTeal)),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            TextButton.icon(
+                              key: const ValueKey('qr-invite-button'),
+                              onPressed: _busy
+                                  ? null
+                                  : () => Navigator.push(context, MaterialPageRoute(builder: (_) => QrInviteScreen(group: group))),
+                              icon: const Icon(Icons.qr_code_2, color: AnchorColors.ceruleanTeal, size: 20),
+                              label: Text('QR', style: AnchorTypography.labelLarge.copyWith(color: AnchorColors.ceruleanTeal)),
+                            ),
+                            TextButton.icon(
+                              onPressed: _busy
+                                  ? null
+                                  : () async {
+                                      if (await showInviteMemberSheet(context, group)) _snack('Invitation sent');
+                                    },
+                              icon: const Icon(Icons.person_add_alt_outlined, color: AnchorColors.ceruleanTeal, size: 20),
+                              label: Text('Invite', style: AnchorTypography.labelLarge.copyWith(color: AnchorColors.ceruleanTeal)),
+                            ),
+                          ],
                         ),
                     ],
                   ),

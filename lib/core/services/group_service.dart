@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 
 import '../security/crypto_engine.dart';
 import '../security/key_hierarchy_manager.dart';
@@ -87,6 +89,41 @@ class GroupInvite {
   const GroupInvite({required this.id, required this.groupId, required this.groupName, required this.inviterName, required this.role});
 }
 
+/// A scan-to-join invitation shown as a QR code. Single-use, short-lived.
+/// Only a hash of [code] is stored on the server.
+class QrInvite {
+  final String id;
+  final String groupId;
+  final String groupName;
+  final String role;
+  final String code;
+  final DateTime expiresAt;
+  const QrInvite(
+      {required this.id, required this.groupId, required this.groupName, required this.role, required this.code, required this.expiresAt});
+
+  static const String prefix = 'ANCHOR-JOIN:';
+
+  /// What the QR code encodes.
+  String get payload => '$prefix$code';
+
+  /// The code in groups of four, for typing in by hand.
+  String get displayCode => QrInvite.formatCode(code);
+
+  static String formatCode(String code) => [for (var i = 0; i < code.length; i += 4) code.substring(i, min(i + 4, code.length))].join('-');
+
+  /// Accepts a scanned payload or a typed code (any case, with or without
+  /// dashes and spaces). Returns null if it can't be an Anchor invite code.
+  static String? parse(String raw) {
+    var text = raw.trim().toUpperCase();
+    if (text.startsWith(prefix)) text = text.substring(prefix.length);
+    final code = text.replaceAll(RegExp(r'[\s-]'), '');
+    return RegExp(r'^[A-Z2-7]{20}$').hasMatch(code) ? code : null;
+  }
+
+  /// How the server stores a code: never the code itself.
+  static String hashOf(String code) => 'sha256:${crypto.sha256.convert(utf8.encode(code.toUpperCase()))}';
+}
+
 /// Groups (families) the user owns or belongs to, the Personal space, and the
 /// group keys that encrypt shared items.
 ///
@@ -104,6 +141,7 @@ class GroupService extends ChangeNotifier {
 
   List<VaultGroup> _groups = [];
   List<GroupInvite> _invites = [];
+
   /// Group id -> key version -> key. Several versions are held while a
   /// rotation is in progress, so items not yet re-encrypted stay readable.
   final Map<String, Map<int, SecretKey>> _groupKeys = {};
@@ -159,8 +197,7 @@ class GroupService extends ChangeNotifier {
   /// The key version new items in [spaceId] are saved with (always 1 for Personal).
   int currentKeyVersion(String? spaceId) => spaceId == null ? 1 : (groupById(spaceId)?.keyVersion ?? 1);
 
-  bool hasKeyFor(String? spaceId) =>
-      spaceId == null || (_groupKeys[spaceId]?.containsKey(currentKeyVersion(spaceId)) ?? false);
+  bool hasKeyFor(String? spaceId) => spaceId == null || (_groupKeys[spaceId]?.containsKey(currentKeyVersion(spaceId)) ?? false);
 
   /// Called when the vault locks: group keys leave memory with the vault key.
   /// They're unwrapped again by [load] after the next unlock.
@@ -246,7 +283,8 @@ class GroupService extends ChangeNotifier {
     final ownerId = family['owner_id'] as String;
     final keyVersion = family['key_version'] as int? ?? 1;
     final memberRows = await _db.from('family_members').select('user_id, role, display_name, email').eq('family_id', id).order('joined_at');
-    final shareRows = await _db.from('family_key_shares').select('user_id, key_version, wrapped_group_key, sender_public_key').eq('family_id', id);
+    final shareRows =
+        await _db.from('family_key_shares').select('user_id, key_version, wrapped_group_key, sender_public_key').eq('family_id', id);
     final inviteRows = await _db
         .from('family_invitations')
         .select('id, invitee_name, invitee_email, relation, role, status')
@@ -294,14 +332,16 @@ class GroupService extends ChangeNotifier {
               : MemberStatus.needsAccess,
         ),
       for (final i in inviteRows)
-        GroupMember(
-          invitationId: i['id'] as String,
-          name: i['invitee_name'] as String? ?? '',
-          email: i['invitee_email'] as String,
-          role: roleLabel(i['role'] as String),
-          relation: i['relation'] as String? ?? '',
-          status: MemberStatus.invited,
-        ),
+        // QR invitations have no invitee until used; the QR sheet shows those.
+        if (i['invitee_email'] != null)
+          GroupMember(
+            invitationId: i['id'] as String,
+            name: i['invitee_name'] as String? ?? '',
+            email: i['invitee_email'] as String,
+            role: roleLabel(i['role'] as String),
+            relation: i['relation'] as String? ?? '',
+            status: MemberStatus.invited,
+          ),
     ];
 
     return VaultGroup(
@@ -378,7 +418,8 @@ class GroupService extends ChangeNotifier {
     await load();
   }
 
-  Future<void> invite(VaultGroup group, {required String name, required String email, required String relation, required String role}) async {
+  Future<void> invite(VaultGroup group,
+      {required String name, required String email, required String relation, required String role}) async {
     final normalized = email.trim().toLowerCase();
     if (normalized == CurrentUser.email.toLowerCase()) throw ArgumentError("You're already in this group.");
     if (group.members.any((m) => m.email.toLowerCase() == normalized)) {
@@ -398,6 +439,69 @@ class GroupService extends ChangeNotifier {
       'expires_at': DateTime.now().toUtc().add(const Duration(days: 30)).toIso8601String(),
     });
     await load();
+  }
+
+  static const Duration qrInviteLifetime = Duration(minutes: 15);
+
+  /// Creates a single-use QR invitation to [group] for [role]. Whoever scans
+  /// it joins, but stays locked out until an admin grants access.
+  Future<QrInvite> createQrInvite(VaultGroup group, {required String role}) async {
+    if (!group.canManage) throw ArgumentError('Only owners and admins can invite.');
+    final code = _qrCode();
+    final expiresAt = DateTime.now().toUtc().add(qrInviteLifetime);
+    final id = const Uuid().v4();
+    await _db.from('family_invitations').insert({
+      'id': id,
+      'family_id': group.id,
+      'inviter_id': _uid,
+      'inviter_name': CurrentUser.displayName,
+      'family_name': group.name,
+      'invitee_email': null,
+      'relation': 'QR invite',
+      'role': roleCode(role),
+      'status': 'PENDING',
+      'invitation_code': QrInvite.hashOf(code),
+      'expires_at': expiresAt.toIso8601String(),
+    });
+    return QrInvite(id: id, groupId: group.id, groupName: group.name, role: role, code: code, expiresAt: expiresAt);
+  }
+
+  /// The name of whoever used [invite], or null if no one has yet.
+  Future<String?> qrInviteJoinedBy(QrInvite invite) async {
+    final rows = await _db.from('family_invitations').select('status, invitee_name, invitee_email').eq('id', invite.id);
+    if (rows.isEmpty || rows.first['status'] != 'ACCEPTED') return null;
+    final row = rows.first;
+    final name = row['invitee_name'] as String?;
+    return name?.isNotEmpty == true ? name : (row['invitee_email'] as String? ?? 'Someone');
+  }
+
+  /// Invalidates an unused QR invitation (e.g. when the admin closes it).
+  Future<void> cancelQrInvite(QrInvite invite) async {
+    await _db.from('family_invitations').update({'status': 'REVOKED'}).eq('id', invite.id).eq('status', 'PENDING');
+  }
+
+  /// Joins a group from a scanned or typed QR invitation. Returns the group's
+  /// name. Its items stay locked until an owner or admin grants access.
+  Future<String> joinWithQrCode(String raw) async {
+    final code = QrInvite.parse(raw);
+    if (code == null) throw ArgumentError("That isn't an Anchor invitation code.");
+    await KeyHierarchyManager().ensureIdentity(); // publish a public key to be granted to
+    final String groupId;
+    try {
+      groupId = await _db.rpc('accept_invitation_code', params: {'code': code}) as String;
+    } on PostgrestException catch (e) {
+      if (e.message.contains('already in this group')) throw ArgumentError("You're already in this group.");
+      throw ArgumentError('This code is invalid, already used or expired. Ask for a new one.');
+    }
+    await load();
+    return groupById(groupId)?.name ?? 'the group';
+  }
+
+  /// 20 base32 characters = 100 random bits. No 0/O or 1/I to confuse.
+  static String _qrCode() {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    final rnd = Random.secure();
+    return String.fromCharCodes(List.generate(20, (_) => alphabet.codeUnitAt(rnd.nextInt(32))));
   }
 
   Future<void> revokeInvite(GroupMember member) async {
@@ -534,8 +638,7 @@ class GroupService extends ChangeNotifier {
 
   static String roleCode(String label) => label.toUpperCase().replaceAll(' ', '_');
 
-  static String roleLabel(String code) =>
-      code.split('_').map((w) => w.isEmpty ? w : w[0] + w.substring(1).toLowerCase()).join(' ');
+  static String roleLabel(String code) => code.split('_').map((w) => w.isEmpty ? w : w[0] + w.substring(1).toLowerCase()).join(' ');
 
   static String _randomCode() {
     final rnd = Random.secure();

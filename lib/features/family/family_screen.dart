@@ -5,6 +5,7 @@ import '../../core/theme/anchor_typography.dart';
 import '../../shared/widgets/invite_card.dart';
 import '../../shared/widgets/space_switcher.dart';
 import 'group_detail_screen.dart';
+import 'join_group_screen.dart';
 
 /// Family tab: invitations for the user, the groups they're in, and creating new ones.
 class FamilyScreen extends StatefulWidget {
@@ -34,6 +35,10 @@ class _FamilyScreenState extends State<FamilyScreen> {
     }
   }
 
+  Future<void> _joinWithQr() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const JoinGroupScreen()));
+  }
+
   Future<void> _createGroup() async {
     final id = await showCreateGroupDialog(context);
     if (id != null && mounted) {
@@ -53,6 +58,12 @@ class _FamilyScreenState extends State<FamilyScreen> {
           appBar: AppBar(
             title: Text('Family Groups', style: AnchorTypography.headlineLarge),
             actions: [
+              IconButton(
+                key: const ValueKey('join-qr-action'),
+                tooltip: 'Join with QR code',
+                icon: const Icon(Icons.qr_code_scanner, color: AnchorColors.primaryNavy),
+                onPressed: _joinWithQr,
+              ),
               IconButton(
                 tooltip: 'Create a group',
                 icon: const Icon(Icons.group_add_outlined, color: AnchorColors.primaryNavy),
@@ -131,6 +142,18 @@ class _FamilyScreenState extends State<FamilyScreen> {
                   )
                 else
                   for (final g in groups) _groupTile(g),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  key: const ValueKey('join-qr-button'),
+                  onPressed: _joinWithQr,
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(48),
+                    side: const BorderSide(color: AnchorColors.borderSand),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  ),
+                  icon: const Icon(Icons.qr_code_scanner, color: AnchorColors.primaryNavy),
+                  label: Text('Join a Group with a QR Code', style: AnchorTypography.labelLarge.copyWith(color: AnchorColors.primaryNavy)),
+                ),
               ],
             ),
           ),
