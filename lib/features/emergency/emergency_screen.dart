@@ -8,6 +8,7 @@ import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
 import '../medical_id/medical_id_screen.dart';
+import '../sos/sos_widgets.dart';
 
 class EmergencyScreen extends StatefulWidget {
   const EmergencyScreen({Key? key}) : super(key: key);
@@ -210,6 +211,11 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            const HoldToSosButton(),
+            const SizedBox(height: 6),
+            Text('Shares your live location with your family in Anchor and texts your emergency contacts.',
+                style: AnchorTypography.bodySmall),
+            const SizedBox(height: 16),
             // Critical Banner
             Container(
               padding: const EdgeInsets.all(16),
@@ -256,6 +262,8 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                 onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const MedicalIdScreen())),
               ),
             ),
+            const SizedBox(height: 12),
+            const SosShortcutCard(),
             const SizedBox(height: 24),
 
             // Emergency Contacts Header

@@ -6,6 +6,7 @@ import 'core/config/app_config.dart';
 import 'core/services/screenshot_guard.dart';
 import 'core/theme/anchor_theme.dart';
 import 'features/splash/splash_screen.dart';
+import 'features/sos/sos_launcher.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,6 +21,8 @@ void main() async {
   );
 
   ScreenshotGuard.install();
+  // anchor://sos (Back Tap, Action Button, Siri) opens SOS from anywhere.
+  SosLauncher.init();
 
   runApp(
     const ProviderScope(
@@ -37,6 +40,7 @@ class AnchorApp extends StatelessWidget {
       title: 'Anchor — Your Family. Secured.',
       debugShowCheckedModeBanner: false,
       scaffoldMessengerKey: ScreenshotGuard.messengerKey,
+      navigatorKey: SosLauncher.navigatorKey,
       theme: AnchorTheme.lightTheme,
       home: const SplashScreen(),
     );

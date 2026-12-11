@@ -132,6 +132,8 @@ class ActivityTile extends StatelessWidget {
         'MEMBER_LEFT' || 'MEMBER_REMOVED' => Icons.person_remove_outlined,
         'ACCESS_GRANTED' => Icons.verified_user_outlined,
         'KEY_ROTATED' => Icons.autorenew,
+        'SOS_ALERT' => Icons.sos,
+        'SOS_RESOLVED' => Icons.health_and_safety_outlined,
         _ => Icons.history,
       };
 
@@ -147,7 +149,7 @@ class ActivityTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final destructive = event.action == 'ITEM_DELETED' || event.action == 'MEMBER_REMOVED';
+    final destructive = const {'ITEM_DELETED', 'MEMBER_REMOVED', 'SOS_ALERT'}.contains(event.action);
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(14),

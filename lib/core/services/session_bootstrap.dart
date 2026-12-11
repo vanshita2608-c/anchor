@@ -3,6 +3,7 @@ import '../security/key_hierarchy_manager.dart';
 import 'activity_service.dart';
 import 'expiry_reminder_service.dart';
 import 'group_service.dart';
+import 'sos_service.dart';
 import 'vault_repository.dart';
 
 /// Work done once each time the vault is unlocked. Every step is best-effort:
@@ -30,6 +31,7 @@ class SessionBootstrap {
     });
     // What other members changed while the app was closed, then live updates.
     await step('activity catch-up', () => ActivityService().catchUp());
+    await step('recent SOS alerts', () => SosService().loadRecent());
     await step('live activity', () => ActivityService().start());
     VaultRepository().refresh();
   }

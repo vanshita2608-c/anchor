@@ -34,6 +34,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../test/helpers/fake_session.dart';
 import '../test/helpers/fake_supabase_server.dart';
 import 'package:anchor/core/services/activity_service.dart';
+import 'package:anchor/core/services/sos_service.dart';
 
 class _MemoryLocalStorage extends LocalStorage {
   String? _session;
@@ -459,6 +460,44 @@ void main() {
     expect(find.byKey(const ValueKey('medical-id-qr')), findsOneWidget);
     await shot(tester, '21b_medical_id');
     await back(tester);
+
+    // ------------------------------------------------------------- SOS
+    // Fake GPS and link opening: the simulator would stop at a permission prompt.
+    final opened = <Uri>[];
+    SosService.locate = () async => SosLocation(lat: 19.0761, lng: 72.8775, accuracy: 9, at: DateTime.now().toUtc());
+    SosService.track = () => const Stream.empty();
+    SosService.open = (uri) async {
+      opened.add(uri);
+      return true;
+    };
+    await tester.ensureVisible(find.byKey(const ValueKey('hold-sos')));
+    await settle(tester);
+    await shot(tester, '21c_emergency_sos');
+    await tapWidget(tester, find.byKey(const ValueKey('sos-shortcut-setup')));
+    await waitFor(tester, find.byKey(const ValueKey('sos-test')));
+    await shot(tester, '21d_back_tap_setup');
+    await tapWidget(tester, find.byKey(const ValueKey('sos-test')));
+    await waitFor(tester, find.byKey(const ValueKey('sos-countdown')));
+    await shot(tester, '21e_sos_countdown');
+    await tapWidget(tester, find.byKey(const ValueKey('sos-cancel')));
+    await waitGone(tester, find.byKey(const ValueKey('sos-countdown')));
+    expect(SosService().isActive, isFalse, reason: 'cancelled before anything was sent');
+
+    await tester.ensureVisible(find.byKey(const ValueKey('hold-sos')));
+    final hold = await tester.startGesture(tester.getCenter(find.byKey(const ValueKey('hold-sos'))));
+    await settle(tester, 2600);
+    await hold.up();
+    await waitFor(tester, find.byKey(const ValueKey('sos-active')));
+    await waitFor(tester, find.textContaining('Alerted Mehta Family'));
+    expect(server.table('group_activity').where((r) => r['action'] == 'SOS_ALERT'), hasLength(1));
+    await shot(tester, '21f_sos_active');
+    await tapWidget(tester, find.byKey(const ValueKey('sos-call')));
+    expect(opened.last.toString(), 'tel:112');
+    await tester.dragUntilVisible(find.byKey(const ValueKey('sos-safe')), find.byType(ListView).last, const Offset(0, -300));
+    await tapWidget(tester, find.byKey(const ValueKey('sos-safe')));
+    await tapText(tester, "I'm Safe", last: true);
+    await waitGone(tester, find.byKey(const ValueKey('sos-active')));
+    expect(server.table('group_activity').last['action'], 'SOS_RESOLVED');
     await back(tester);
 
     // ------------------------------------------------------------- Tabs

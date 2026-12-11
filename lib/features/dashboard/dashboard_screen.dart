@@ -17,6 +17,7 @@ import '../emergency/emergency_screen.dart';
 import '../family/activity_feed_screen.dart';
 import '../family/family_screen.dart';
 import '../search/search_screen.dart';
+import '../sos/sos_widgets.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({Key? key}) : super(key: key);
@@ -239,6 +240,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                   const SizedBox(height: 10),
                   Text(_statsError!, style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.alertCoral)),
                 ],
+                const ActiveSosBanner(),
                 for (final invite in _groups.incomingInvites) ...[
                   const SizedBox(height: 14),
                   InviteCard(invite: invite),

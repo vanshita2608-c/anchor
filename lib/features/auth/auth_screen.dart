@@ -8,6 +8,7 @@ import '../../core/theme/anchor_typography.dart';
 import '../../shared/widgets/anchor_logo_header.dart';
 import '../../shared/widgets/google_logo_painter.dart';
 import 'master_password_screen.dart';
+import '../sos/sos_launcher.dart';
 
 class AuthScreen extends StatefulWidget {
   final bool autoForwardIfAuthenticated;
@@ -48,6 +49,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   void initState() {
     super.initState();
+    SosLauncher.markReady();
     if (widget.autoForwardIfAuthenticated) {
       _checkExistingSession();
     }

@@ -266,6 +266,31 @@ END $$;
 SET ROLE authenticated;
 \echo PASS group activity: members only, server-stamped author, append-only, streamed live
 
+-- ------------------------------------------------------------ SOS (012)
+SELECT pg_temp.as_user('viewer');
+INSERT INTO group_activity (family_id, actor_id, action, item_type, detail)
+VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'SOS_ALERT', 'SOS', 'enc1:location-and-medical'),
+       ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'SOS_UPDATE', 'SOS', 'enc1:location'),
+       ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'SOS_RESOLVED', 'SOS', NULL);
+SELECT pg_temp.as_user('owner');
+DO $$ BEGIN
+  ASSERT (SELECT count(*) FROM group_activity WHERE action LIKE 'SOS_%' AND actor_name = 'viewer') = 3, 'the family sees the SOS, stamped with who sent it';
+END $$;
+SELECT pg_temp.as_user('member');
+DO $$ BEGIN
+  ASSERT (SELECT count(*) FROM group_activity WHERE action LIKE 'SOS_%') = 0, 'someone outside the group never sees an SOS';
+END $$;
+DO $$ BEGIN
+  INSERT INTO group_activity (family_id, actor_id, action, item_type) VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'SOS_ALERT', 'SOS');
+  RAISE EXCEPTION 'FAIL a non-member sent an SOS into the group';
+EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+SELECT pg_temp.as_user('viewer');
+DO $$ BEGIN
+  INSERT INTO group_activity (family_id, actor_id, action, item_type) VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'ITEM_ADDED', 'WEAPON');
+  RAISE EXCEPTION 'FAIL an unknown item type was stored';
+EXCEPTION WHEN check_violation THEN NULL; END $$;
+\echo PASS SOS alerts: any member can send, only the group sees them, the server stamps the sender
+
 -- ----------------------------------------------------------- account deletion
 SELECT pg_temp.as_user('owner');
 SELECT delete_my_account();

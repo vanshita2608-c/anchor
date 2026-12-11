@@ -14,6 +14,8 @@ import '../../shared/widgets/anchor_nav_shell.dart';
 import '../../shared/widgets/recovery_key_dialog.dart';
 import '../onboarding/welcome_screen.dart';
 import 'auth_screen.dart';
+import '../sos/sos_launcher.dart';
+import '../sos/sos_widgets.dart';
 
 class MasterPasswordScreen extends StatefulWidget {
   final String? vaultName;
@@ -39,6 +41,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
   @override
   void initState() {
     super.initState();
+    SosLauncher.markReady();
     _checkVaultState();
   }
 
@@ -79,6 +82,8 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
       listener.dispose();
       if (!mounted) return;
     }
+    // SOS asks for Face ID itself; two prompts at once would clash.
+    if (SosLauncher.busy) return;
     final enabled = await BiometricService().isBiometricsEnabled();
     if (!enabled) return;
 
@@ -523,6 +528,10 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
 
                 const SizedBox(height: 20),
 
+                if (!_isFirstTime) ...[
+                  const HoldToSosButton(compact: true),
+                  const SizedBox(height: 8),
+                ],
                 if (!_isFirstTime)
                   TextButton.icon(
                     key: const ValueKey('lock-medical-id'),

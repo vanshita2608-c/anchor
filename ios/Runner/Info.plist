@@ -27,11 +27,12 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>tel</string>
+		<string>sms</string>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Anchor uses the camera to scan documents you choose to add to your vault.</string>
+	<string>Anchor uses the camera to scan documents you add to your vault and family invite QR codes.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Anchor lets you pick a photo of a document to add to your vault.</string>
 	<key>NSFaceIDUsageDescription</key>
@@ -51,7 +52,21 @@
 				<string>com.anchor.app</string>
 			</array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>anchor-sos</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>anchor</string>
+			</array>
+		</dict>
 	</array>
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>When you trigger SOS, Anchor shares your location with your family and emergency contacts. It is never used otherwise.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

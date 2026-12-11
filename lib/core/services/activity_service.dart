@@ -6,6 +6,7 @@ import '../security/crypto_engine.dart';
 import 'current_user.dart';
 import 'expiry_reminder_service.dart';
 import 'group_service.dart';
+import 'sos_service.dart';
 import 'vault_repository.dart';
 
 /// One change in a shared group, as members see it.
@@ -67,8 +68,13 @@ class ActivityEvent {
         'MEMBER_REMOVED' => '$actorName removed a member',
         'ACCESS_GRANTED' => '$actorName granted a member access',
         'KEY_ROTATED' => '$actorName replaced the group\'s encryption key',
+        'SOS_ALERT' => '$actorName needs help. Open Anchor to see their live location.',
+        'SOS_UPDATE' => '$actorName shared a new location',
+        'SOS_RESOLVED' => '$actorName is safe and ended their SOS',
         _ => '$actorName made a change',
       };
+
+  bool get isSos => action.startsWith('SOS_');
 
   /// Inside the unlocked app, with the decrypted title.
   String get feedText => switch (action) {
@@ -82,6 +88,9 @@ class ActivityEvent {
         'MEMBER_REMOVED' => title == null ? '$_who removed a member' : '$_who removed ${title!}',
         'ACCESS_GRANTED' => title == null ? '$_who granted a member access' : '$_who granted ${title!} access',
         'KEY_ROTATED' => '$_who replaced the group\'s encryption key',
+        'SOS_ALERT' => '$_who triggered SOS',
+        'SOS_UPDATE' => '$_who shared a new SOS location',
+        'SOS_RESOLVED' => '$_who marked ${isMine ? 'yourself' : 'themselves'} safe',
         _ => '$_who made a change',
       };
 }
@@ -155,7 +164,7 @@ class ActivityService extends ChangeNotifier {
 
   /// Most recent first. [groupId] null means every group the user is in.
   Future<List<ActivityEvent>> fetchFeed({String? groupId, int limit = 30}) async {
-    var query = _db.from('group_activity').select();
+    var query = _db.from('group_activity').select().neq('action', 'SOS_UPDATE');
     if (groupId != null) query = query.eq('family_id', groupId);
     final rows = await query.order('created_at', ascending: false).limit(limit);
     return [for (final row in rows) await toEvent(row)];
@@ -167,7 +176,8 @@ class ActivityService extends ChangeNotifier {
     final group = _groups.groupById(groupId);
     String? title;
     final detail = row['detail'] as String?;
-    if (detail != null) {
+    // SOS details (location, medical) are read by SosService, not shown as a title.
+    if (detail != null && !'${row['action']}'.startsWith('SOS_')) {
       try {
         title = await CryptoEngine.openField(detail, _groups.keyForItem(groupId, row['key_version'] as int?));
       } catch (_) {
@@ -233,6 +243,7 @@ class ActivityService extends ChangeNotifier {
     if (row['actor_id'] == CurrentUser.id) return; // our own change
     try {
       final action = row['action'] as String?;
+      if (action != null && action.startsWith('SOS_')) return await _handleSos(row, action);
       final groupId = row['family_id'] as String?;
       // Membership and key changes alter what this device can read: reload
       // groups first (e.g. a grant unlocks the group right away).
@@ -247,6 +258,20 @@ class ActivityService extends ChangeNotifier {
       await notify(event.groupName, event.lockScreenText);
     } catch (e) {
       debugPrint('Activity event notice: $e');
+    }
+  }
+
+  Future<void> _handleSos(Map<String, dynamic> row, String action) async {
+    if (_groups.groupById(row['family_id'] as String?) == null) await _groups.load();
+    final alert = await SosService().handleRow(row);
+    if (alert == null || action == 'SOS_UPDATE') return; // location updates refresh the open alert silently
+    _unread++;
+    notifyListeners();
+    if (action == 'SOS_ALERT') {
+      await notify('SOS: ${alert.senderName} needs help', 'Open Anchor to see their live location and medical details.');
+      SosService.onIncomingAlert?.call(alert);
+    } else {
+      await notify('${alert.senderName} is safe', 'They ended their SOS.');
     }
   }
 
@@ -275,6 +300,7 @@ class ActivityService extends ChangeNotifier {
         .select()
         .gt('created_at', seen)
         .neq('actor_id', CurrentUser.id!)
+        .neq('action', 'SOS_UPDATE')
         .order('created_at', ascending: true)
         .limit(50);
     if (rows.isEmpty) return 0;
@@ -282,7 +308,12 @@ class ActivityService extends ChangeNotifier {
     _unread += events.length;
     notifyListeners();
     await _saveSeen(events.last.createdAt);
+    final sos = events.where((e) => e.action == 'SOS_ALERT').toList();
+    if (sos.isNotEmpty) {
+      await notify('SOS: ${sos.last.actorName} needed help', 'Open Anchor to see whether they are safe and where they were.');
+    }
     if (events.length == 1) {
+      if (sos.isNotEmpty) return 1;
       await notify(events.single.groupName, events.single.lockScreenText);
     } else {
       final groupCount = events.map((e) => e.groupId).toSet().length;

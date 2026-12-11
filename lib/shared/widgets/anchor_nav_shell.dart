@@ -11,6 +11,8 @@ import '../../features/vault/vault_tab_screen.dart';
 import '../../features/family/family_screen.dart';
 import '../../features/security/security_screen.dart';
 import '../../features/profile/profile_screen.dart';
+import '../../core/services/sos_service.dart';
+import '../../features/sos/sos_launcher.dart';
 
 class AnchorNavShell extends StatefulWidget {
   const AnchorNavShell({Key? key}) : super(key: key);
@@ -26,6 +28,7 @@ class _AnchorNavShellState extends State<AnchorNavShell> with WidgetsBindingObse
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SosLauncher.markReady();
     SessionBootstrap.run();
   }
 
@@ -46,6 +49,8 @@ class _AnchorNavShellState extends State<AnchorNavShell> with WidgetsBindingObse
 
   Future<void> _lockIfEnabled() async {
     if (!KeyHierarchyManager().isVaultUnlocked) return;
+    // During SOS the app leaves for Messages or Phone; locking would close SOS.
+    if (SosLauncher.busy || SosService().isActive) return;
     if (!await BiometricService().isAutoLockEnabled()) return;
     KeyHierarchyManager().lockVault();
     ActivityService().stop();

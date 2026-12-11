@@ -7,6 +7,10 @@
 //
 //   flutter test integration_test/live_backend_test.dart -d <simulator id> \
 //     --dart-define=ANCHOR_LIVE_TEST=true
+// Each step makes many real network round trips; the 30 s default is too tight on a slow connection.
+@Timeout(Duration(minutes: 3))
+library;
+
 import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
@@ -16,6 +20,7 @@ import 'package:anchor/core/security/crypto_engine.dart';
 import 'package:anchor/core/security/key_hierarchy_manager.dart';
 import 'package:anchor/core/services/activity_service.dart';
 import 'package:anchor/core/services/group_service.dart';
+import 'package:anchor/core/services/sos_service.dart';
 import 'package:anchor/core/services/vault_repository.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -259,6 +264,48 @@ void main() {
       expect(event.feedText, 'You added the password “Gate Code”');
       expect(event.lockScreenText, isNot(contains('Gate Code')));
     } finally {
+      await ownerPhone.removeChannel(channel);
+      await ownerPhone.dispose();
+    }
+  });
+
+  test('live SOS: the owner\'s phone gets the member\'s alert with an encrypted location (migration 012)', () async {
+    if (!_enabled) return;
+    final ownerPhone = SupabaseClient(AppConfig.supabaseUrl, AppConfig.supabaseAnonKey,
+        authOptions: const AuthClientOptions(autoRefreshToken: false));
+    await ownerPhone.auth.signInWithPassword(email: ownerEmail, password: loginPassword);
+    final subscribed = Completer<void>();
+    final heard = Completer<Map<String, dynamic>>();
+    final channel = ownerPhone
+        .channel('qa-sos-$run')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'group_activity',
+          callback: (p) {
+            if (!heard.isCompleted && p.newRecord['action'] == 'SOS_ALERT') heard.complete(p.newRecord);
+          },
+        )
+        .subscribe((status, [error]) {
+      if (status == RealtimeSubscribeStatus.subscribed && !subscribed.isCompleted) subscribed.complete();
+    });
+    final sos = SosService();
+    SosService.locate = () async => SosLocation(lat: 19.0761, lng: 72.8775, accuracy: 10, at: DateTime.now().toUtc());
+    SosService.track = () => const Stream.empty();
+    try {
+      await subscribed.future.timeout(const Duration(seconds: 20));
+      await Future<void>.delayed(const Duration(seconds: 2));
+      await sos.start();
+      expect(await sos.alertFamily(), contains('QA Family $run'));
+      final row = await heard.future.timeout(const Duration(seconds: 20));
+      expect(row['actor_id'], memberId);
+      expect(row['detail'], startsWith('enc1:'));
+      expect('$row'.contains('19.0761'), isFalse, reason: 'the server never sees the location');
+      await sos.resolve();
+      final resolved = await db().from('group_activity').select('action').eq('family_id', groupId).eq('action', 'SOS_RESOLVED');
+      expect(resolved, isNotEmpty);
+    } finally {
+      await sos.reset();
       await ownerPhone.removeChannel(channel);
       await ownerPhone.dispose();
     }
