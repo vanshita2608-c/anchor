@@ -4,6 +4,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'fake_supabase_server.dart';
+import 'package:anchor/core/services/activity_service.dart';
 
 class FakeUser {
   final String id;
@@ -82,10 +83,16 @@ class _FakeAsyncStorage extends GotrueAsyncStorage {
 
 /// Initializes Supabase against an in-memory [FakeSupabaseServer] with [user]
 /// already signed in, and an in-memory secure storage seeded with [secureStorage].
+/// Notifications the app tried to show, newest last.
+final List<({String title, String body})> sentNotifications = [];
+
 Future<FakeSupabaseServer> initSupabaseAs(FakeUser user, {Map<String, String> secureStorage = const {}}) async {
   dotenv.loadFromString(envString: 'SUPABASE_URL=https://test-project.supabase.co\nSUPABASE_ANON_KEY=test-anon-key');
   FlutterSecureStorage.setMockInitialValues(Map.of(secureStorage));
   final server = FakeSupabaseServer();
+  // The fake backend has no Realtime socket; tests call handleInsert directly.
+  ActivityService.realtimeEnabled = false;
+  ActivityService.notify = (title, body) async => sentNotifications.add((title: title, body: body));
   await Supabase.initialize(
     url: AppConfig.supabaseUrl,
     anonKey: AppConfig.supabaseAnonKey,

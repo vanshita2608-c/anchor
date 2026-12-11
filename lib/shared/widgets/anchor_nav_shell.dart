@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/security/biometric_service.dart';
 import '../../core/security/key_hierarchy_manager.dart';
+import '../../core/services/activity_service.dart';
 import '../../core/services/session_bootstrap.dart';
 import '../../features/auth/master_password_screen.dart';
 import '../../core/theme/anchor_colors.dart';
@@ -47,6 +48,7 @@ class _AnchorNavShellState extends State<AnchorNavShell> with WidgetsBindingObse
     if (!KeyHierarchyManager().isVaultUnlocked) return;
     if (!await BiometricService().isAutoLockEnabled()) return;
     KeyHierarchyManager().lockVault();
+    ActivityService().stop();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const MasterPasswordScreen()),

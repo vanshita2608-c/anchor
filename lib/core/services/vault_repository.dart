@@ -14,6 +14,7 @@ import '../security/key_hierarchy_manager.dart';
 import 'current_user.dart';
 import 'expiry_reminder_service.dart';
 import 'group_service.dart';
+import 'activity_service.dart';
 import 'profile_service.dart';
 
 /// Reads and writes vault data in Supabase.
@@ -202,6 +203,7 @@ class VaultRepository extends ChangeNotifier {
     }
 
     await _log('DOCUMENT_ADDED', 'DOCUMENT', docId);
+    await ActivityService().record(space, 'ITEM_ADDED', itemType: 'DOCUMENT', itemId: docId, title: title);
     _refreshReminders();
     return fileSaved;
   }
@@ -295,7 +297,16 @@ class VaultRepository extends ChangeNotifier {
       }
     }
     await _log(target != doc.familyId ? 'DOCUMENT_MOVED' : 'DOCUMENT_EDITED', 'DOCUMENT', doc.id);
+    await _recordChange(doc.familyId, target, 'DOCUMENT', doc.id, title);
     _refreshReminders();
+  }
+
+  /// Tells group members about an edit, or a move between spaces.
+  Future<void> _recordChange(String? from, String? to, String itemType, String id, String title) async {
+    final activity = ActivityService();
+    if (from == to) return activity.record(to, 'ITEM_EDITED', itemType: itemType, itemId: id, title: title);
+    await activity.record(from, 'ITEM_MOVED_OUT', itemType: itemType, itemId: id, title: title);
+    await activity.record(to, 'ITEM_MOVED_IN', itemType: itemType, itemId: id, title: title);
   }
 
   Future<void> deleteDocument(DocumentItem doc) async {
@@ -308,6 +319,7 @@ class VaultRepository extends ChangeNotifier {
     }
     await _db.from('documents').delete().eq('id', doc.id);
     await _log('DOCUMENT_DELETED', 'DOCUMENT', doc.id);
+    await ActivityService().record(doc.familyId, 'ITEM_DELETED', itemType: 'DOCUMENT', itemId: doc.id, title: doc.title);
     _refreshReminders();
   }
 
@@ -386,6 +398,7 @@ class VaultRepository extends ChangeNotifier {
       ),
     }).select('id');
     await _log('PASSWORD_ADDED', 'PASSWORD', inserted.first['id'] as String);
+    await ActivityService().record(space, 'ITEM_ADDED', itemType: 'PASSWORD', itemId: inserted.first['id'] as String, title: websiteTitle);
   }
 
   /// Saves edits. An empty [newPassword] keeps the current one. Moving to
@@ -409,6 +422,7 @@ class VaultRepository extends ChangeNotifier {
           space: target,
         )).eq('id', item.id);
     await _log(target != item.familyId ? 'PASSWORD_MOVED' : 'PASSWORD_EDITED', 'PASSWORD', item.id);
+    await _recordChange(item.familyId, target, 'PASSWORD', item.id, websiteTitle);
   }
 
   Future<String> revealPassword(PasswordItem item) {
@@ -531,6 +545,7 @@ class VaultRepository extends ChangeNotifier {
   Future<void> deletePassword(PasswordItem item) async {
     await _db.from('password_items').delete().eq('id', item.id);
     await _log('PASSWORD_DELETED', 'PASSWORD', item.id);
+    await ActivityService().record(item.familyId, 'ITEM_DELETED', itemType: 'PASSWORD', itemId: item.id, title: item.websiteTitle);
   }
 
   /// Records that a password was revealed or copied.

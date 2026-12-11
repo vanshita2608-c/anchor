@@ -221,7 +221,15 @@ class FakeSupabaseServer {
       final v = f.value;
       if (v.startsWith('eq.')) return '${row[f.key]}' == v.substring(3);
       if (v.startsWith('neq.')) return '${row[f.key]}' != v.substring(4);
-      if (v.startsWith('gt.')) return row[f.key] != null && (num.tryParse('${row[f.key]}') ?? 0) > num.parse(v.substring(3));
+      if (v.startsWith('gt.')) {
+        final value = row[f.key];
+        if (value == null) return false;
+        final bound = v.substring(3);
+        final n = num.tryParse(bound);
+        if (n != null) return (num.tryParse('$value') ?? 0) > n;
+        final a = DateTime.tryParse('$value'), b = DateTime.tryParse(bound);
+        return a != null && b != null ? a.isAfter(b) : '$value'.compareTo(bound) > 0;
+      }
       if (v.startsWith('lt.')) return (num.tryParse('${row[f.key] ?? 1}') ?? 0) < num.parse(v.substring(3));
       if (v == 'is.null') return row[f.key] == null;
       if (v.startsWith('in.(') && v.endsWith(')')) {

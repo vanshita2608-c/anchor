@@ -33,6 +33,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../test/helpers/fake_session.dart';
 import '../test/helpers/fake_supabase_server.dart';
+import 'package:anchor/core/services/activity_service.dart';
 
 class _MemoryLocalStorage extends LocalStorage {
   String? _session;
@@ -199,6 +200,7 @@ void main() {
         );
         return Map<String, dynamic>.from(jsonDecode(sessionJsonFor(user)) as Map);
       };
+    ActivityService.realtimeEnabled = false; // the fake backend has no Realtime socket
     await Supabase.initialize(
       url: 'https://e2e-fake.supabase.co',
       anonKey: 'fake-anon-key',
@@ -399,6 +401,12 @@ void main() {
     // --------------------------------------------------- Alerts and search
     await waitFor(tester, find.text('1 Document'));
     await shot(tester, '19_dashboard_with_items');
+
+    // Family activity: our own group changes, with decrypted titles.
+    await tapWidget(tester, find.byKey(const ValueKey('open-activity')));
+    await waitFor(tester, find.textContaining('You added the password'));
+    await shot(tester, '19a_family_activity');
+    await back(tester);
     // iOS reports a screenshot -> warning + audit entry.
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
       'anchor/screen_events',

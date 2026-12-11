@@ -7,12 +7,14 @@
 //
 //   flutter test integration_test/live_backend_test.dart -d <simulator id> \
 //     --dart-define=ANCHOR_LIVE_TEST=true
+import 'dart:async';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:anchor/core/config/app_config.dart';
 import 'package:anchor/core/security/crypto_engine.dart';
 import 'package:anchor/core/security/key_hierarchy_manager.dart';
+import 'package:anchor/core/services/activity_service.dart';
 import 'package:anchor/core/services/group_service.dart';
 import 'package:anchor/core/services/vault_repository.dart';
 import 'package:flutter/foundation.dart';
@@ -215,6 +217,51 @@ void main() {
     final mine = (await repo.fetchPasswords(spaceId: null, currentSpace: false)).single;
     await repo.updatePassword(mine, websiteTitle: 'Netflix', username: 'fam', category: 'OTT & Entertainment', moveToSpace: groupId, move: true);
     expect(await repo.fetchPasswords(spaceId: null, currentSpace: false), isEmpty);
+  });
+
+  test('live: the owner\'s phone hears the member\'s change instantly, title encrypted (migration 011)', () async {
+    if (!_enabled) return;
+    // A second client stands in for the owner's phone, listening.
+    final ownerPhone = SupabaseClient(AppConfig.supabaseUrl, AppConfig.supabaseAnonKey,
+        authOptions: const AuthClientOptions(autoRefreshToken: false));
+    await ownerPhone.auth.signInWithPassword(email: ownerEmail, password: loginPassword);
+    final subscribed = Completer<void>();
+    final heard = Completer<Map<String, dynamic>>();
+    final channel = ownerPhone
+        .channel('qa-live-$run')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'group_activity',
+          callback: (p) {
+            if (!heard.isCompleted && p.newRecord['action'] == 'ITEM_ADDED') heard.complete(p.newRecord);
+          },
+        )
+        .subscribe((status, [error]) {
+      if (status == RealtimeSubscribeStatus.subscribed && !subscribed.isCompleted) subscribed.complete();
+    });
+    try {
+      await subscribed.future.timeout(const Duration(seconds: 20));
+      await Future<void>.delayed(const Duration(seconds: 2)); // let the server attach the RLS filter
+
+      // The member (main client) adds a password to the group.
+      final started = DateTime.now();
+      await repo.addPassword(websiteTitle: 'Gate Code', username: '-', password: '4321', category: 'Other', spaceId: groupId, currentSpace: false);
+      final row = await heard.future.timeout(const Duration(seconds: 20));
+      log('realtime event arrived in ${DateTime.now().difference(started).inMilliseconds} ms');
+
+      expect(row['family_id'], groupId);
+      expect(row['actor_id'], memberId);
+      expect(row['actor_name'], isNotEmpty, reason: 'stamped by the server');
+      expect(row['detail'], startsWith('enc1:'));
+      expect('$row'.contains('Gate Code'), isFalse, reason: 'the title never travels in the clear');
+      final event = await ActivityService().toEvent(Map<String, dynamic>.from(row));
+      expect(event.feedText, 'You added the password “Gate Code”');
+      expect(event.lockScreenText, isNot(contains('Gate Code')));
+    } finally {
+      await ownerPhone.removeChannel(channel);
+      await ownerPhone.dispose();
+    }
   });
 
   test('the owner reads what the member moved in; master password change and recovery work live', () async {

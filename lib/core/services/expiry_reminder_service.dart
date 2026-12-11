@@ -80,6 +80,24 @@ class ExpiryReminderService {
     return await android?.requestNotificationsPermission() ?? true;
   }
 
+  int _nextActivityId = 5000;
+
+  /// Shows a notification right away (family activity). Best-effort.
+  Future<void> showNow(String title, String body) async {
+    try {
+      await _init();
+      if (!await requestPermission()) return;
+      const details = NotificationDetails(
+        iOS: DarwinNotificationDetails(threadIdentifier: 'anchor-activity', presentAlert: true, presentBanner: true, presentSound: true),
+        android: AndroidNotificationDetails('anchor_activity', 'Family activity', importance: Importance.high, priority: Priority.high),
+      );
+      await _plugin.show(_nextActivityId++, title, body, details);
+      if (_nextActivityId > 5999) _nextActivityId = 5000;
+    } catch (e) {
+      debugPrint('Activity notification notice: $e');
+    }
+  }
+
   Future<void> cancelAll() async {
     await _init();
     await _plugin.cancelAll();
@@ -90,7 +108,10 @@ class ExpiryReminderService {
   Future<int> reschedule(Iterable<DateTime> expiryDates) async {
     try {
       await _init();
-      await _plugin.cancelAll();
+      // Only our own reminder slots: delivered family-activity alerts stay.
+      for (var i = 0; i < maxPending; i++) {
+        await _plugin.cancel(1000 + i);
+      }
       if (!await isEnabled()) return 0;
       if (!await requestPermission()) return 0;
       final reminders = plan(expiryDates, DateTime.now());

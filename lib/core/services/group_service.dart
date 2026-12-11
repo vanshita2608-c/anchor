@@ -9,6 +9,7 @@ import 'package:uuid/uuid.dart';
 
 import '../security/crypto_engine.dart';
 import '../security/key_hierarchy_manager.dart';
+import 'activity_service.dart';
 import 'current_user.dart';
 import 'profile_service.dart';
 import 'vault_repository.dart';
@@ -493,6 +494,7 @@ class GroupService extends ChangeNotifier {
       if (e.message.contains('already in this group')) throw ArgumentError("You're already in this group.");
       throw ArgumentError('This code is invalid, already used or expired. Ask for a new one.');
     }
+    await ActivityService().record(groupId, 'MEMBER_JOINED', itemType: 'MEMBER', itemId: _uid);
     await load();
     return groupById(groupId)?.name ?? 'the group';
   }
@@ -514,6 +516,7 @@ class GroupService extends ChangeNotifier {
   Future<void> acceptInvite(GroupInvite invite) async {
     await KeyHierarchyManager().ensureIdentity(); // publish a public key to be granted to
     await _db.rpc('accept_invitation', params: {'invitation_id': invite.id});
+    await ActivityService().record(invite.groupId, 'MEMBER_JOINED', itemType: 'MEMBER', itemId: _uid);
     await load();
   }
 
@@ -546,6 +549,7 @@ class GroupService extends ChangeNotifier {
     for (final entry in keys.entries) {
       await _shareKey(group.id, entry.value, member.userId!, publicKey, entry.key);
     }
+    await ActivityService().record(group.id, 'ACCESS_GRANTED', itemType: 'MEMBER', itemId: member.userId, title: member.name);
     await load();
   }
 
@@ -597,6 +601,7 @@ class GroupService extends ChangeNotifier {
     await _db.from('family_key_shares').delete().eq('family_id', group.id).lt('key_version', version);
     _groupKeys[group.id]?.removeWhere((v, _) => v < version);
     await load();
+    await ActivityService().record(group.id, 'KEY_ROTATED');
     debugPrint('Rotated ${group.name} to key v$version; re-encrypted $reencrypted items');
     return reencrypted;
   }
@@ -615,6 +620,8 @@ class GroupService extends ChangeNotifier {
   /// Removes a member (or the user themself, to leave) and their copy of the group key.
   Future<void> removeMember(VaultGroup group, GroupMember member) async {
     if (member.userId == null) return revokeInvite(member);
+    // Posted while still a member; the RLS policy requires it.
+    if (member.userId == _uid) await ActivityService().record(group.id, 'MEMBER_LEFT', itemType: 'MEMBER', itemId: _uid);
     await _db.from('family_key_shares').delete().eq('family_id', group.id).eq('user_id', member.userId!);
     await _db.from('family_members').delete().eq('family_id', group.id).eq('user_id', member.userId!);
     if (member.userId == _uid) {
@@ -627,6 +634,8 @@ class GroupService extends ChangeNotifier {
     await load();
     final updated = groupById(group.id);
     if (updated != null) await rotateGroupKey(updated);
+    // After rotation, so the name is sealed under a key the removed member never had.
+    await ActivityService().record(group.id, 'MEMBER_REMOVED', itemType: 'MEMBER', itemId: member.userId, title: member.name);
   }
 
   Future<void> leaveGroup(VaultGroup group) async {

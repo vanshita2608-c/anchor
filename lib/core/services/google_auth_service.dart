@@ -8,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../config/app_config.dart';
 import '../security/key_hierarchy_manager.dart';
 import 'group_service.dart';
+import 'activity_service.dart';
 
 /// Result object returned by [GoogleAuthService.signInWithGoogle].
 class GoogleAuthResult {
@@ -141,6 +142,7 @@ class GoogleAuthService {
     } catch (e) {
       debugPrint('Google Sign-Out notice: $e');
     }
+    await ActivityService().reset(); // stop this user's live channel first
     await _supabase.auth.signOut();
     KeyHierarchyManager().lockVault();
     GroupService().reset();

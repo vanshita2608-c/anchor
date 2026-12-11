@@ -220,6 +220,52 @@ END $$;
 SET ROLE authenticated;
 \echo PASS QR invites: hashed, single-use, expire, admin-only, role fixed, no key on join
 
+-- ---------------------------------------------------- group activity (011)
+-- Members now: owner, viewer, outsider (joined by QR). member has left.
+SELECT pg_temp.as_user('owner');
+INSERT INTO group_activity (family_id, actor_id, actor_name, action, item_type, detail, created_at)
+VALUES ('f0000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-00000000000c', 'Someone Else',
+        'ITEM_ADDED', 'DOCUMENT', 'enc1:ciphertext', '2000-01-01');
+DO $$ BEGIN
+  ASSERT (SELECT actor_id FROM group_activity) = auth.uid(), 'the server sets who did it';
+  ASSERT (SELECT actor_name FROM group_activity) = 'owner', 'a name cannot be faked';
+  ASSERT (SELECT created_at FROM group_activity) > now() - interval '1 minute', 'nor the time';
+END $$;
+DO $$ BEGIN
+  INSERT INTO group_activity (family_id, actor_id, action) VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'HACKED');
+  RAISE EXCEPTION 'FAIL an unknown action was stored';
+EXCEPTION WHEN check_violation THEN NULL; END $$;
+SELECT pg_temp.as_user('viewer');
+DO $$ DECLARE n int; BEGIN
+  ASSERT (SELECT count(*) FROM group_activity) = 1, 'members read group activity';
+  UPDATE group_activity SET detail = 'tampered';
+  GET DIAGNOSTICS n = ROW_COUNT;
+  ASSERT n = 0, 'activity cannot be edited';
+  DELETE FROM group_activity;
+  GET DIAGNOSTICS n = ROW_COUNT;
+  ASSERT n = 0, 'activity cannot be deleted';
+END $$;
+INSERT INTO group_activity (family_id, actor_id, action) VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'MEMBER_JOINED');
+SELECT pg_temp.as_user('member');
+DO $$ BEGIN
+  ASSERT (SELECT count(*) FROM group_activity) = 0, 'a member who left hears nothing';
+END $$;
+DO $$ BEGIN
+  INSERT INTO group_activity (family_id, actor_id, action) VALUES ('f0000000-0000-0000-0000-000000000001', auth.uid(), 'ITEM_ADDED');
+  RAISE EXCEPTION 'FAIL a non-member posted activity';
+EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+DO $$ BEGIN
+  INSERT INTO group_activity (family_id, actor_id, action) VALUES ('f0000000-0000-0000-0000-000000000002', auth.uid(), 'ITEM_ADDED');
+  RAISE EXCEPTION 'FAIL posted into a group they were never in';
+EXCEPTION WHEN insufficient_privilege THEN NULL; END $$;
+RESET ROLE;
+DO $$ BEGIN
+  ASSERT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND tablename = 'group_activity'),
+    'group_activity is streamed by Realtime';
+END $$;
+SET ROLE authenticated;
+\echo PASS group activity: members only, server-stamped author, append-only, streamed live
+
 -- ----------------------------------------------------------- account deletion
 SELECT pg_temp.as_user('owner');
 SELECT delete_my_account();

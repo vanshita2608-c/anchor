@@ -3,6 +3,7 @@ import '../../core/security/key_hierarchy_manager.dart';
 import '../../core/services/current_user.dart';
 import '../../core/models/audit_entry.dart';
 import '../../core/models/document_item.dart';
+import '../../core/services/activity_service.dart';
 import '../../core/services/group_service.dart';
 import '../../shared/widgets/invite_card.dart';
 import '../../shared/widgets/space_switcher.dart';
@@ -13,6 +14,7 @@ import '../../core/theme/anchor_typography.dart';
 import '../documents/documents_screen.dart';
 import '../passwords/passwords_screen.dart';
 import '../emergency/emergency_screen.dart';
+import '../family/activity_feed_screen.dart';
 import '../family/family_screen.dart';
 import '../search/search_screen.dart';
 
@@ -175,6 +177,36 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                           icon: Icons.search,
                           tooltip: 'Search vault',
                           onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const SearchScreen())),
+                        ),
+                        const SizedBox(width: 8),
+                        ListenableBuilder(
+                          listenable: ActivityService(),
+                          builder: (context, _) {
+                            final unread = ActivityService().unreadCount;
+                            return Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                _headerButton(
+                                  key: const ValueKey('open-activity'),
+                                  icon: Icons.groups_outlined,
+                                  tooltip: 'Family activity',
+                                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ActivityFeedScreen())),
+                                ),
+                                if (unread > 0)
+                                  Positioned(
+                                    right: -2,
+                                    top: -2,
+                                    child: Container(
+                                      key: const ValueKey('activity-badge'),
+                                      padding: const EdgeInsets.all(5),
+                                      decoration: const BoxDecoration(color: AnchorColors.ceruleanTeal, shape: BoxShape.circle),
+                                      child: Text(unread > 9 ? '9+' : '$unread',
+                                          style: AnchorTypography.labelMedium.copyWith(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
                         ),
                         const SizedBox(width: 8),
                         Stack(

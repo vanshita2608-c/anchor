@@ -4,6 +4,7 @@ import '../../core/services/group_service.dart';
 import '../../core/services/vault_repository.dart';
 import '../../core/theme/anchor_colors.dart';
 import '../../core/theme/anchor_typography.dart';
+import 'activity_feed_screen.dart';
 import 'invite_member_sheet.dart';
 import 'qr_invite_screen.dart';
 
@@ -325,6 +326,8 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                   ),
                   const SizedBox(height: 8),
                   for (final m in members) _memberTile(group, m),
+                  const SizedBox(height: 16),
+                  GroupActivityPreview(groupId: group.id, groupName: group.name),
                   const SizedBox(height: 16),
                   if (group.hasKey)
                     ElevatedButton.icon(

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import '../security/key_hierarchy_manager.dart';
+import 'activity_service.dart';
 import 'expiry_reminder_service.dart';
 import 'group_service.dart';
 import 'vault_repository.dart';
@@ -27,6 +28,9 @@ class SessionBootstrap {
     await step('reminders', () async {
       await ExpiryReminderService.instance.reschedule(await VaultRepository().fetchAllExpiryDates());
     });
+    // What other members changed while the app was closed, then live updates.
+    await step('activity catch-up', () => ActivityService().catchUp());
+    await step('live activity', () => ActivityService().start());
     VaultRepository().refresh();
   }
 }
