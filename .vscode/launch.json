@@ -1,0 +1,19 @@
+{
+  // Run / F5 always starts the real app, never the open test file.
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Anchor (debug)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart"
+    },
+    {
+      "name": "Anchor (release, for iPhone demo)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "flutterMode": "release"
+    }
+  ]
+}
