@@ -54,7 +54,7 @@ class _GmailScanScreenState extends State<GmailScanScreen> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(r.dueDate == null ? 'Added to your vault' : 'Added. You\'ll be reminded before ${DateFormat('d MMM').format(r.dueDate!)}.'),
-          backgroundColor: AnchorColors.primaryNavy,
+          backgroundColor: AnchorColors.creamBox,
         ));
       }
     } catch (e) {
@@ -116,8 +116,8 @@ class _GmailScanScreenState extends State<GmailScanScreen> {
             child: ElevatedButton.icon(
               onPressed: _scanning ? null : _scan,
               icon: _scanning
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.mark_email_read_outlined, color: Colors.white),
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
+                  : const Icon(Icons.mark_email_read_outlined, color: AnchorColors.onPrimary),
               label: Text(results == null ? 'Connect Gmail & Scan' : 'Scan Again', style: AnchorTypography.buttonText),
             ),
           ),

@@ -106,7 +106,7 @@ Future<bool> showInviteMemberSheet(BuildContext context, VaultGroup group) async
                   child: ElevatedButton(
                     onPressed: saving ? null : submit,
                     child: saving
-                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                         : Text('Send Invitation', style: AnchorTypography.buttonText),
                   ),
                 ),

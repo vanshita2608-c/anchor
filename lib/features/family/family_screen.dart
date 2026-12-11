@@ -187,7 +187,7 @@ class _FamilyScreenState extends State<FamilyScreen> {
           contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           leading: CircleAvatar(
             backgroundColor: g.hasKey ? AnchorColors.primaryNavy : AnchorColors.creamBox,
-            child: Icon(g.hasKey ? Icons.groups_2 : Icons.hourglass_top, color: g.hasKey ? Colors.white : AnchorColors.primaryNavy),
+            child: Icon(g.hasKey ? Icons.groups_2 : Icons.hourglass_top, color: g.hasKey ? AnchorColors.onPrimary : AnchorColors.primaryNavy),
           ),
           title: Text(g.name, style: AnchorTypography.titleSmall),
           subtitle: Text(subtitle, style: AnchorTypography.bodySmall),

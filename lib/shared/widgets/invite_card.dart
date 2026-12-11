@@ -23,7 +23,7 @@ class _InviteCardState extends State<InviteCard> {
         await GroupService().acceptInvite(widget.invite);
         messenger.showSnackBar(SnackBar(
           content: Text("You joined ${widget.invite.groupName}. Its items unlock once ${widget.invite.inviterName} grants you access."),
-          backgroundColor: AnchorColors.primaryNavy,
+          backgroundColor: AnchorColors.creamBox,
         ));
       } else {
         await GroupService().declineInvite(widget.invite);

@@ -56,7 +56,7 @@ class AddFamilyMembersScreen extends StatelessWidget {
                                 backgroundColor: AnchorColors.primaryNavy,
                                 child: Text(
                                   member.name.isNotEmpty ? member.name[0].toUpperCase() : 'U',
-                                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                                  style: const TextStyle(color: AnchorColors.onPrimary, fontWeight: FontWeight.bold),
                                 ),
                               ),
                               const SizedBox(width: 14),

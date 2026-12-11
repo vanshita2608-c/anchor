@@ -61,7 +61,7 @@ Future<void> showSpacePicker(BuildContext context) {
           enabled: enabled,
           leading: CircleAvatar(
             backgroundColor: selected ? AnchorColors.primaryNavy : AnchorColors.creamBox,
-            child: Icon(icon, color: selected ? Colors.white : AnchorColors.primaryNavy, size: 20),
+            child: Icon(icon, color: selected ? AnchorColors.onPrimary : AnchorColors.primaryNavy, size: 20),
           ),
           title: Text(title, style: AnchorTypography.titleSmall),
           subtitle: Text(subtitle, style: AnchorTypography.bodySmall),

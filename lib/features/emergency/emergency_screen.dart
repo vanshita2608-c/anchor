@@ -87,7 +87,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text('Remove', style: AnchorTypography.buttonText),
           ),
@@ -189,7 +189,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                       }
                     },
               child: saving
-                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                   : Text(existing == null ? 'Save Contact' : 'Save Changes', style: AnchorTypography.buttonText),
             ),
           ],
@@ -246,7 +246,7 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
             ),
             const SizedBox(height: 16),
             Material(
-              color: Colors.white,
+              color: AnchorColors.cardWhite,
               borderRadius: BorderRadius.circular(16),
               child: ListTile(
                 key: const ValueKey('open-medical-id'),
@@ -375,7 +375,8 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                 child: Column(
                   children: [
                     SwitchListTile(
-                      activeColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Share Health & Insurance Documents', style: AnchorTypography.titleSmall),
                       subtitle: Text('Allows emergency access to health policies & medical records', style: AnchorTypography.bodySmall),
                       value: _shareInsuranceInEmergency,
@@ -383,7 +384,8 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
-                      activeColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Share Property Deeds & Agreements', style: AnchorTypography.titleSmall),
                       subtitle: Text('Grants legacy access to legal real estate deeds', style: AnchorTypography.bodySmall),
                       value: _sharePropertyDocsInEmergency,
@@ -391,7 +393,8 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
-                      activeColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Share Family OTT & Utility Credentials', style: AnchorTypography.titleSmall),
                       subtitle: Text('Shares family logins (Netflix, Wi-Fi, Prime)', style: AnchorTypography.bodySmall),
                       value: _shareFamilyOttPasswords,
@@ -399,7 +402,8 @@ class _EmergencyScreenState extends State<EmergencyScreen> {
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
-                      activeColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Share Personal Banking Credentials', style: AnchorTypography.titleSmall),
                       subtitle: Text('Strictly restricted unless verified by 2 legal admins', style: AnchorTypography.bodySmall),
                       value: _sharePersonalBankAccounts,

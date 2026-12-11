@@ -53,7 +53,7 @@ Future<void> showRecoveryKeyDialog(BuildContext context, String recoveryKey) {
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: recoveryKey));
                   ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Recovery key copied'), backgroundColor: AnchorColors.primaryNavy),
+                    const SnackBar(content: Text('Recovery key copied'), backgroundColor: AnchorColors.creamBox),
                   );
                 },
                 icon: const Icon(Icons.copy_outlined, size: 18, color: AnchorColors.ceruleanTeal),

@@ -132,7 +132,7 @@ class _CreateVaultScreenState extends State<CreateVaultScreen> {
                         child: ElevatedButton(
                           onPressed: _creating ? null : _submitVault,
                           child: _creating
-                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                               : Text('Create Group & Add Members', style: AnchorTypography.buttonText),
                         ),
                       ),

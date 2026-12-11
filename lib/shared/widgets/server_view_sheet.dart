@@ -60,7 +60,7 @@ Widget _row(ServerViewRow row) {
     margin: const EdgeInsets.only(bottom: 12),
     padding: const EdgeInsets.all(12),
     decoration: BoxDecoration(
-      color: Colors.white,
+      color: AnchorColors.cardWhite,
       borderRadius: BorderRadius.circular(12),
       border: Border.all(color: AnchorColors.borderSand),
     ),

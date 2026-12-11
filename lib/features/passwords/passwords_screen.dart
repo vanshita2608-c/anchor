@@ -82,7 +82,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
   void _showSnack(String message, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+      SnackBar(content: Text(message), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.creamBox),
     );
   }
 
@@ -285,7 +285,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                                 }
                               },
                         child: saving
-                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                            ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                             : Text(existing == null ? 'Save Password to Vault' : 'Save Changes', style: AnchorTypography.buttonText),
                       ),
                     ),
@@ -488,7 +488,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text('Delete', style: AnchorTypography.buttonText),
           ),
@@ -542,7 +542,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
                   padding: const EdgeInsets.only(right: 8.0),
                   child: ChoiceChip(
                     label: Text(cat, style: AnchorTypography.bodySmall.copyWith(
-                      color: isSelected ? Colors.white : AnchorColors.primaryNavy,
+                      color: isSelected ? AnchorColors.onPrimary : AnchorColors.primaryNavy,
                       fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
                     )),
                     selected: isSelected,
@@ -657,7 +657,7 @@ class _PasswordsScreenState extends State<PasswordsScreen> {
         heroTag: null, // both live in the Vault tab at once
         backgroundColor: AnchorColors.primaryNavy,
         onPressed: _showAddPasswordSheet,
-        icon: const Icon(Icons.add, color: Colors.white),
+        icon: const Icon(Icons.add, color: AnchorColors.onPrimary),
         label: Text('Add Password', style: AnchorTypography.buttonText),
       ),
     );

@@ -108,7 +108,8 @@ class AnchorTypography {
         fontSize: 15,
         fontWeight: FontWeight.w700,
         letterSpacing: 0.5,
-        color: Colors.white,
+        // No colour: the label takes the button's foreground colour, so it
+        // reads on gold (slate text) and on red / green buttons (white text).
       );
 
   static TextStyle get labelLarge => const TextStyle(

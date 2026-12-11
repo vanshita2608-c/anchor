@@ -170,7 +170,7 @@ class _JoinGroupScreenState extends State<JoinGroupScreen> {
                 key: const ValueKey('join-button'),
                 onPressed: _joining ? null : () => _join(_codeCtrl.text),
                 child: _joining
-                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                     : Text('Join Group', style: AnchorTypography.buttonText),
               ),
             ),

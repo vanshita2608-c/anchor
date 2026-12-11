@@ -13,7 +13,7 @@ import '../../core/theme/anchor_typography.dart';
 
 void _snack(BuildContext context, String msg, {bool error = false}) {
   ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+    SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.creamBox),
   );
 }
 

@@ -194,7 +194,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         content: Text(!hadFile || fileSaved
             ? 'Document encrypted & saved to Vault!'
             : "Details saved, but the original file couldn't be uploaded."),
-        backgroundColor: !hadFile || fileSaved ? AnchorColors.primaryNavy : AnchorColors.alertCoral,
+        backgroundColor: !hadFile || fileSaved ? AnchorColors.creamBox : AnchorColors.alertCoral,
       ),
     );
   }
@@ -374,7 +374,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                           }
                         },
                   child: saving
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                       : Text('Encrypt & Save', style: AnchorTypography.buttonText),
                 ),
               ],
@@ -515,7 +515,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                       content: Text(space != groups.currentSpaceId
                           ? 'Moved to ${groups.groupById(space)?.name ?? 'Personal'}'
                           : 'Changes saved'),
-                      backgroundColor: AnchorColors.primaryNavy,
+                      backgroundColor: AnchorColors.creamBox,
                     ));
                   }
                   return;
@@ -644,7 +644,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                 ElevatedButton(
                   onPressed: saving ? null : save,
                   child: saving
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                       : Text(existing != null ? 'Save Changes' : 'Save to Vault', style: AnchorTypography.buttonText),
                 ),
               ],
@@ -721,8 +721,8 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.primaryNavy),
-                        icon: const Icon(Icons.share_outlined, color: Colors.white),
+                        style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.primaryNavy, foregroundColor: AnchorColors.onPrimary),
+                        icon: const Icon(Icons.share_outlined, color: AnchorColors.onPrimary),
                         label: Text('Share', style: AnchorTypography.buttonText),
                         onPressed: () {
                           Navigator.pop(ctx);
@@ -860,7 +860,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
           ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral, foregroundColor: Colors.white),
             onPressed: () => Navigator.pop(ctx, true),
             child: Text('Delete', style: AnchorTypography.buttonText),
           ),
@@ -1065,7 +1065,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
                       padding: const EdgeInsets.only(right: 8.0),
                       child: ChoiceChip(
                         label: Text(cat, style: AnchorTypography.bodySmall.copyWith(
-                          color: isSelected ? Colors.white : AnchorColors.primaryNavy,
+                          color: isSelected ? AnchorColors.onPrimary : AnchorColors.primaryNavy,
                           fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
                         )),
                         selected: isSelected,
@@ -1129,7 +1129,7 @@ class _DocumentsScreenState extends State<DocumentsScreen> {
         heroTag: null, // both live in the Vault tab at once
         backgroundColor: AnchorColors.primaryNavy,
         onPressed: () => _triggerAiOcrScan(ImageSource.camera),
-        icon: const Icon(Icons.center_focus_strong, color: Colors.white),
+        icon: const Icon(Icons.center_focus_strong, color: AnchorColors.onPrimary),
         label: Text('AI OCR Scan', style: AnchorTypography.buttonText),
       ),
     );

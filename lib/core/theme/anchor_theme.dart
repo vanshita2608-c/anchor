@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'anchor_colors.dart';
 import 'anchor_typography.dart';
 
@@ -23,19 +24,20 @@ class AnchorTheme {
 
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.light,
+      brightness: Brightness.dark,
       primaryColor: AnchorColors.primaryNavy,
       scaffoldBackgroundColor: AnchorColors.bgWarmCream,
       textTheme: baseTextTheme,
       primaryTextTheme: baseTextTheme,
-      colorScheme: const ColorScheme.light(
+      colorScheme: const ColorScheme.dark(
         primary: AnchorColors.primaryNavy,
         secondary: AnchorColors.ceruleanTeal,
         surface: AnchorColors.cardCreamElevated,
         background: AnchorColors.bgWarmCream,
         error: AnchorColors.alertCoral,
-        onPrimary: Colors.white,
-        onSecondary: Colors.white,
+        onPrimary: AnchorColors.onPrimary,
+        onSecondary: AnchorColors.onPrimary,
+        onError: Colors.white,
         onSurface: AnchorColors.textPrimary,
         onBackground: AnchorColors.textPrimary,
       ),
@@ -62,6 +64,7 @@ class AnchorTheme {
         scrolledUnderElevation: 0,
         titleTextStyle: AnchorTypography.headlineLarge,
         iconTheme: const IconThemeData(color: AnchorColors.primaryNavy),
+        systemOverlayStyle: SystemUiOverlayStyle.light,
       ),
       cardTheme: CardThemeData(
         color: AnchorColors.cardWhite,
@@ -74,7 +77,7 @@ class AnchorTheme {
       elevatedButtonTheme: ElevatedButtonThemeData(
         style: ElevatedButton.styleFrom(
           backgroundColor: AnchorColors.primaryNavy,
-          foregroundColor: Colors.white,
+          foregroundColor: AnchorColors.onPrimary,
           elevation: 0,
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           shape: RoundedRectangleBorder(
@@ -118,6 +121,30 @@ class AnchorTheme {
         ),
         hintStyle: AnchorTypography.bodyMedium.copyWith(color: AnchorColors.textMuted),
         labelStyle: AnchorTypography.labelLarge,
+      ),
+      snackBarTheme: SnackBarThemeData(
+        backgroundColor: AnchorColors.creamBox,
+        contentTextStyle: AnchorTypography.bodyMedium.copyWith(color: AnchorColors.textPrimary),
+        actionTextColor: AnchorColors.primaryNavy,
+        behavior: SnackBarBehavior.floating,
+      ),
+      dividerTheme: const DividerThemeData(color: AnchorColors.borderSand),
+      progressIndicatorTheme: const ProgressIndicatorThemeData(color: AnchorColors.primaryNavy),
+      floatingActionButtonTheme: const FloatingActionButtonThemeData(
+        backgroundColor: AnchorColors.primaryNavy,
+        foregroundColor: AnchorColors.onPrimary,
+      ),
+      chipTheme: ChipThemeData(
+        backgroundColor: AnchorColors.cardCreamElevated,
+        selectedColor: AnchorColors.primaryNavy,
+        side: const BorderSide(color: AnchorColors.borderSand),
+        labelStyle: AnchorTypography.bodySmall.copyWith(color: AnchorColors.textPrimary),
+        checkmarkColor: AnchorColors.onPrimary,
+      ),
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: AnchorColors.primaryNavy,
+        selectionColor: AnchorColors.primaryNavy.withValues(alpha: 0.35),
+        selectionHandleColor: AnchorColors.primaryNavy,
       ),
       bottomNavigationBarTheme: BottomNavigationBarThemeData(
         backgroundColor: AnchorColors.cardCream,

@@ -202,7 +202,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                                       padding: const EdgeInsets.all(5),
                                       decoration: const BoxDecoration(color: AnchorColors.ceruleanTeal, shape: BoxShape.circle),
                                       child: Text(unread > 9 ? '9+' : '$unread',
-                                          style: AnchorTypography.labelMedium.copyWith(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold)),
+                                          style: AnchorTypography.labelMedium.copyWith(color: AnchorColors.onPrimary, fontSize: 10, fontWeight: FontWeight.bold)),
                                     ),
                                   ),
                               ],
@@ -277,7 +277,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                                   color: AnchorColors.ceruleanTeal.withOpacity(0.2),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
-                                child: const Icon(Icons.verified_user_outlined, color: AnchorColors.ceruleanLight, size: 20),
+                                child: const Icon(Icons.verified_user_outlined, color: AnchorColors.onPrimary, size: 20),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -285,7 +285,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                                   'Zero-Knowledge Vault',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: AnchorTypography.titleSmall.copyWith(color: Colors.white, fontWeight: FontWeight.bold),
+                                  style: AnchorTypography.titleSmall.copyWith(color: AnchorColors.onPrimary, fontWeight: FontWeight.bold),
                                 ),
                               ),
                               const SizedBox(width: 8),
@@ -302,7 +302,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                               children: [
                                 Container(width: 6, height: 6, decoration: const BoxDecoration(color: AnchorColors.statusMint, shape: BoxShape.circle)),
                                 const SizedBox(width: 6),
-                                Text(_healthText, style: AnchorTypography.labelMedium.copyWith(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold)),
+                                Text(_healthText, style: AnchorTypography.labelMedium.copyWith(color: AnchorColors.onPrimary, fontSize: 11, fontWeight: FontWeight.bold)),
                               ],
                             ),
                           ),
@@ -311,7 +311,7 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                       const SizedBox(height: 16),
                       Text(
                         'All credentials & document keys derived locally with AES-256-GCM.',
-                        style: AnchorTypography.bodySmall.copyWith(color: Colors.white.withOpacity(0.85)),
+                        style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.onPrimary.withOpacity(0.85)),
                       ),
                       const SizedBox(height: 16),
                       Row(
@@ -320,14 +320,14 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                             child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                               decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.08),
+                                color: AnchorColors.onPrimary.withOpacity(0.08),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(_statsLoaded ? _plural(_documents.length, 'Document') : '…', style: AnchorTypography.titleSmall.copyWith(color: Colors.white)),
-                                  Text('Identity & Legal', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.ceruleanLight, fontSize: 11)),
+                                  Text(_statsLoaded ? _plural(_documents.length, 'Document') : '…', style: AnchorTypography.titleSmall.copyWith(color: AnchorColors.onPrimary)),
+                                  Text('Identity & Legal', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.onPrimary.withValues(alpha: 0.75), fontSize: 11)),
                                 ],
                               ),
                             ),
@@ -337,14 +337,14 @@ class _DashboardScreenState extends State<DashboardScreen> with WidgetsBindingOb
                             child: Container(
                               padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
                               decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.08),
+                                color: AnchorColors.onPrimary.withOpacity(0.08),
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(_statsLoaded ? _plural(_passwordCount, 'Password') : '…', style: AnchorTypography.titleSmall.copyWith(color: Colors.white)),
-                                  Text('Encrypted Vault', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.ceruleanLight, fontSize: 11)),
+                                  Text(_statsLoaded ? _plural(_passwordCount, 'Password') : '…', style: AnchorTypography.titleSmall.copyWith(color: AnchorColors.onPrimary)),
+                                  Text('Encrypted Vault', style: AnchorTypography.bodySmall.copyWith(color: AnchorColors.onPrimary.withValues(alpha: 0.75), fontSize: 11)),
                                 ],
                               ),
                             ),

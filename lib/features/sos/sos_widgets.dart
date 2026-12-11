@@ -90,7 +90,7 @@ class SosShortcutCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.white,
+      color: AnchorColors.cardWhite,
       borderRadius: BorderRadius.circular(16),
       child: ListTile(
         key: const ValueKey('sos-shortcut-setup'),
@@ -180,7 +180,7 @@ Future<void> showSosShortcutSetup(BuildContext context) {
                       Navigator.pop(ctx);
                       SosLauncher.open(countdownSeconds: 5);
                     },
-                    icon: const Icon(Icons.play_arrow, color: Colors.white),
+                    icon: const Icon(Icons.play_arrow, color: AnchorColors.onPrimary),
                     label: Text('Test It', style: AnchorTypography.buttonText),
                   ),
                 ),

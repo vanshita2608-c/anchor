@@ -24,7 +24,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
   void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.creamBox),
     );
   }
 
@@ -51,7 +51,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
           ElevatedButton(
-            style: destructive ? ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral) : null,
+            style: destructive ? ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral, foregroundColor: Colors.white) : null,
             onPressed: () => Navigator.pop(ctx, true),
             child: Text(action, style: AnchorTypography.buttonText),
           ),
@@ -176,7 +176,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                 child: Text(
                   m.name.isEmpty ? '?' : m.name[0].toUpperCase(),
                   style: TextStyle(
-                    color: m.status == MemberStatus.invited ? AnchorColors.primaryNavy : Colors.white,
+                    color: m.status == MemberStatus.invited ? AnchorColors.primaryNavy : AnchorColors.onPrimary,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
@@ -336,7 +336,7 @@ class _GroupDetailScreenState extends State<GroupDetailScreen> {
                         VaultRepository().refresh();
                         _snack('Switched to ${group.name}. Open the Vault tab to see its items.');
                       },
-                      icon: const Icon(Icons.folder_open_outlined, color: Colors.white),
+                      icon: const Icon(Icons.folder_open_outlined, color: AnchorColors.onPrimary),
                       label: Text(_groups.currentSpaceId == group.id ? 'Currently Open' : 'Open This Group\'s Vault', style: AnchorTypography.buttonText),
                     ),
                   if (!group.isOwner) ...[

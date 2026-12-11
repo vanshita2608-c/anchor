@@ -338,7 +338,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           child: Icon(
                             _avatarIcons[index],
                             size: 20,
-                            color: isSelected ? Colors.white : AnchorColors.primaryNavy,
+                            color: isSelected ? AnchorColors.onPrimary : AnchorColors.primaryNavy,
                           ),
                         ),
                       );
@@ -425,7 +425,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         ? const SizedBox(
                             width: 20,
                             height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                            child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary),
                           )
                         : Text(_isSignUp ? 'Create Account' : 'Sign In', style: AnchorTypography.buttonText),
                   ),

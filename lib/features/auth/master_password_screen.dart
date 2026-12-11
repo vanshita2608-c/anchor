@@ -333,7 +333,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
                     child: ElevatedButton(
                       onPressed: working ? null : submit,
                       child: working
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                           : Text('Recover & Unlock', style: AnchorTypography.buttonText),
                     ),
                   ),
@@ -348,7 +348,7 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
     if (recovered == true) VaultRepository().logEvent('VAULT_RECOVERED');
     if (recovered == true && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Vault recovered. Your new master password is set.'), backgroundColor: AnchorColors.primaryNavy),
+        const SnackBar(content: Text('Vault recovered. Your new master password is set.'), backgroundColor: AnchorColors.creamBox),
       );
       Navigator.of(context).pushReplacement(MaterialPageRoute(builder: (_) => const AnchorNavShell()));
     }

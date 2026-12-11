@@ -37,7 +37,7 @@ class _VaultTabScreenState extends State<VaultTabScreen> {
                   style: SegmentedButton.styleFrom(
                     backgroundColor: AnchorColors.creamBox,
                     selectedBackgroundColor: AnchorColors.primaryNavy,
-                    selectedForegroundColor: Colors.white,
+                    selectedForegroundColor: AnchorColors.onPrimary,
                     foregroundColor: AnchorColors.primaryNavy,
                     side: const BorderSide(color: AnchorColors.borderSand),
                     textStyle: AnchorTypography.labelLarge,

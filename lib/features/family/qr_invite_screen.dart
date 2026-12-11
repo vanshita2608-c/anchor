@@ -130,9 +130,9 @@ class _QrInviteScreenState extends State<QrInviteScreen> {
           child: ElevatedButton.icon(
             key: const ValueKey('create-qr'),
             onPressed: _creating ? null : _create,
-            icon: const Icon(Icons.qr_code_2, color: Colors.white),
+            icon: const Icon(Icons.qr_code_2, color: AnchorColors.onPrimary),
             label: _creating
-                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                 : Text('Create QR Code', style: AnchorTypography.buttonText),
           ),
         ),
@@ -183,7 +183,7 @@ class _QrInviteScreenState extends State<QrInviteScreen> {
         const SizedBox(height: 10),
         ElevatedButton.icon(
           onPressed: _creating ? null : _create,
-          icon: const Icon(Icons.refresh, color: Colors.white),
+          icon: const Icon(Icons.refresh, color: AnchorColors.onPrimary),
           label: Text('New Code', style: AnchorTypography.buttonText),
         ),
       ] else

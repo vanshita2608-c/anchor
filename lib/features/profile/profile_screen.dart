@@ -26,7 +26,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.creamBox),
     );
   }
 
@@ -75,7 +75,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text('Cancel', style: AnchorTypography.bodyMedium)),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral),
+              style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.alertCoral, foregroundColor: Colors.white),
               onPressed: confirmCtrl.text.trim() == 'DELETE' ? () => Navigator.pop(ctx, true) : null,
               child: Text('Delete Forever', style: AnchorTypography.buttonText),
             ),
@@ -147,7 +147,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     backgroundColor: AnchorColors.primaryNavy,
                     child: Text(
                       userName.isEmpty ? 'U' : userName[0].toUpperCase(),
-                      style: AnchorTypography.displayLarge.copyWith(color: Colors.white),
+                      style: AnchorTypography.displayLarge.copyWith(color: AnchorColors.onPrimary),
                     ),
                   ),
                   const SizedBox(width: 16),

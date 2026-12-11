@@ -384,7 +384,7 @@ class _SosScreenState extends State<SosScreen> {
           height: 56,
           child: ElevatedButton.icon(
             key: const ValueKey('sos-safe'),
-            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.statusMint),
+            style: ElevatedButton.styleFrom(backgroundColor: AnchorColors.statusMint, foregroundColor: Colors.white),
             onPressed: _imSafe,
             icon: const Icon(Icons.health_and_safety_outlined, color: Colors.white),
             label: Text("I'm Safe. End SOS", style: AnchorTypography.buttonText),
@@ -434,9 +434,9 @@ class _SosScreenState extends State<SosScreen> {
           height: 54,
           child: ElevatedButton.icon(
             key: key,
-            style: ElevatedButton.styleFrom(backgroundColor: color),
+            style: ElevatedButton.styleFrom(backgroundColor: color, foregroundColor: AnchorColors.on(color)),
             onPressed: onTap,
-            icon: Icon(icon, color: Colors.white),
+            icon: Icon(icon, color: AnchorColors.on(color)),
             label: Text(label, style: AnchorTypography.buttonText),
           ),
         ),

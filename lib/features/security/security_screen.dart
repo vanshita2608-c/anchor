@@ -157,7 +157,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                 child: Column(
                   children: [
                     SwitchListTile(
-                      activeColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Face ID / Fingerprint Unlock', style: AnchorTypography.titleSmall),
                       subtitle: Text(
                           _hardwareFaceId
@@ -172,7 +173,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
-                      activeColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Auto-Lock Vault on Background', style: AnchorTypography.titleSmall),
                       subtitle: Text('Immediately locks vault when leaving the app', style: AnchorTypography.bodySmall),
                       value: _autoLockEnabled,
@@ -183,7 +185,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     ),
                     const Divider(color: AnchorColors.borderSand, height: 1),
                     SwitchListTile(
-                      activeThumbColor: AnchorColors.primaryNavy,
+                      activeThumbColor: AnchorColors.ceruleanLight,
+                      activeTrackColor: AnchorColors.primaryNavy,
                       title: Text('Expiry Reminders', style: AnchorTypography.titleSmall),
                       subtitle: Text('Notifies you 30, 7 and 1 days before a document expires, without naming it',
                           style: AnchorTypography.bodySmall),
@@ -279,7 +282,8 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     if (OnDeviceScanner.instance.isSupported) ...[
                       const Divider(color: AnchorColors.borderSand, height: 1),
                       SwitchListTile(
-                        activeThumbColor: AnchorColors.primaryNavy,
+                        activeThumbColor: AnchorColors.ceruleanLight,
+                        activeTrackColor: AnchorColors.primaryNavy,
                         title: Text('Private Document Scanning', style: AnchorTypography.titleSmall),
                         subtitle: Text(
                             _scanOnDevice
@@ -336,7 +340,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
   void _snack(String msg, {bool error = false}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.primaryNavy),
+      SnackBar(content: Text(msg), backgroundColor: error ? AnchorColors.alertCoral : AnchorColors.creamBox),
     );
   }
 
@@ -494,7 +498,7 @@ class _SecurityScreenState extends State<SecurityScreen> {
                     child: ElevatedButton(
                       onPressed: working ? null : submit,
                       child: working
-                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AnchorColors.onPrimary))
                           : Text('Change Password', style: AnchorTypography.buttonText),
                     ),
                   ),

@@ -149,9 +149,9 @@ class SosAlertScreen extends StatelessWidget {
           height: 52,
           child: ElevatedButton.icon(
             key: key,
-            style: ElevatedButton.styleFrom(backgroundColor: color),
+            style: ElevatedButton.styleFrom(backgroundColor: color, foregroundColor: AnchorColors.on(color)),
             onPressed: onTap,
-            icon: Icon(icon, color: Colors.white),
+            icon: Icon(icon, color: AnchorColors.on(color)),
             label: Text(label, style: AnchorTypography.buttonText),
           ),
         ),

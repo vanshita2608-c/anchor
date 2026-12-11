@@ -120,7 +120,8 @@ class _MedicalIdEditScreenState extends State<MedicalIdEditScreen> {
           TextField(controller: _notes, maxLines: 2, decoration: deco('Notes', 'Anything else responders should know')),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            activeThumbColor: AnchorColors.primaryNavy,
+            activeThumbColor: AnchorColors.ceruleanLight,
+            activeTrackColor: AnchorColors.primaryNavy,
             title: Text('Organ Donor', style: AnchorTypography.titleSmall),
             value: _donor,
             onChanged: (v) => setState(() => _donor = v),

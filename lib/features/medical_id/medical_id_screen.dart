@@ -96,7 +96,7 @@ class _MedicalIdScreenState extends State<MedicalIdScreen> {
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(backgroundColor: _medicalRed),
+                          style: ElevatedButton.styleFrom(backgroundColor: _medicalRed, foregroundColor: Colors.white),
                           onPressed: () => launchUrl(Uri(scheme: 'tel', path: c.phone.replaceAll(RegExp(r'[^0-9+]'), ''))),
                           icon: const Icon(Icons.call, color: Colors.white),
                           label: Text('Call ${c.name}', style: AnchorTypography.buttonText),
@@ -174,7 +174,7 @@ class _MedicalIdScreenState extends State<MedicalIdScreen> {
             if (!widget.fromLockScreen) ...[
               const SizedBox(height: 16),
               ElevatedButton(
-                style: ElevatedButton.styleFrom(backgroundColor: _medicalRed),
+                style: ElevatedButton.styleFrom(backgroundColor: _medicalRed, foregroundColor: Colors.white),
                 onPressed: _edit,
                 child: Text('Create Medical ID', style: AnchorTypography.buttonText),
               ),
@@ -264,7 +264,7 @@ class _LockScreenWallpaper extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) => Container(
         decoration: const BoxDecoration(
-          gradient: LinearGradient(colors: [Color(0xFF0E2A47), Color(0xFF16314F)], begin: Alignment.topCenter, end: Alignment.bottomCenter),
+          gradient: LinearGradient(colors: [AnchorColors.logoSlate, AnchorColors.cardWhite], begin: Alignment.topCenter, end: Alignment.bottomCenter),
         ),
         padding: EdgeInsets.fromLTRB(box.maxWidth * 0.07, box.maxHeight * 0.36, box.maxWidth * 0.07, box.maxHeight * 0.05),
         child: FittedBox(
